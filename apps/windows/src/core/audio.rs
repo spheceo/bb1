@@ -96,6 +96,9 @@ impl Inner {
             if seq.wrapping_sub(p) > 0x8000_0000 {
                 return None; // already played
             }
+            if seq == p && self.play_offset > 0 {
+                return None; // part of it was already played as a filled-in gap
+            }
             if self.dry_pending {
                 self.dry_pending = false;
                 if seq.wrapping_sub(p) <= 2 {
@@ -155,6 +158,13 @@ impl Inner {
         self.dry_pending = false;
         self.last_good = false;
         self.fade_in = false;
+        // A new stream (or the same one after a pause): Opus starts over too, so a lost first frame isn't
+        // guessed from the old stream's sound.
+        self.slot_opus = [false; SLOTS];
+        self.opus_playing = false;
+        if let Some(d) = self.decoder.as_mut() {
+            let _ = d.reset_state();
+        }
     }
 }
 
@@ -210,6 +220,18 @@ impl JitterBuffer {
                     if p == new_play {
                         break;
                     }
+                    // Opus frames skipped still go through the decoder (a missing one as its guess), so it
+                    // stays in step with the stream and the next frame decodes cleanly.
+                    let slot = p as usize % SLOTS;
+                    let have = s.slot_valid[slot] && s.slot_seq[slot] == p;
+                    if have && s.slot_opus[slot] {
+                        s.decode_opus(slot, Some(slot));
+                        s.opus_playing = true;
+                    } else if have {
+                        s.opus_playing = false;
+                    } else if s.opus_playing {
+                        s.decode_opus(slot, None);
+                    }
                     s.invalidate(p);
                     s.play_seq = Some(p.wrapping_add(1));
                 }
@@ -229,11 +251,12 @@ impl JitterBuffer {
                 break;
             }
             let off = s.play_offset;
-            if off == 0 {
-                if have && s.slot_opus[slot] {
-                    s.decode_opus(slot, Some(slot));
-                    s.opus_playing = true;
-                } else if have {
+            if have && s.slot_opus[slot] {
+                // Normally at the start of the packet; anywhere else it's never stale sound from the slot.
+                s.decode_opus(slot, Some(slot));
+                s.opus_playing = true;
+            } else if off == 0 {
+                if have {
                     s.opus_playing = false;
                 } else if s.opus_playing && s.decode_opus(slot, None) {
                     // Missing in an Opus stream: the decoder fills it in (and it's a packet we have now,
@@ -386,5 +409,81 @@ mod tests {
         assert_eq!(out[0], 0);
         assert_eq!(out[(FRAMES - 1) * 2], 2390);
         assert_eq!(b.take_stats().0, 1);
+    }
+    fn opus_frames(count: usize) -> Vec<Vec<u8>> {
+        let mut enc = opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::LowDelay).unwrap();
+        let mut t = 0usize;
+        (0..count)
+            .map(|_| {
+                let pcm: Vec<i16> = (0..FRAMES)
+                    .flat_map(|_| {
+                        t += 1;
+                        let v = ((t as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 8000.0) as i16;
+                        [v, v]
+                    })
+                    .collect();
+                let mut out = [0u8; 1000];
+                let n = enc.encode(&pcm, &mut out).unwrap();
+                out[..n].to_vec()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_frame_arriving_after_its_gap_started_playing_is_ignored() {
+        let b = JitterBuffer::default();
+        let pcm: Vec<u8> = (0..FRAMES * 2).flat_map(|_| 1000i16.to_le_bytes()).collect();
+        for seq in 0..10u32 {
+            b.write(seq, &pcm);
+        }
+        let frames = opus_frames(12);
+        b.write_opus(11, &frames[11]); // seq 10 is late
+        let mut out = vec![0i16; FRAMES * 2 * 10];
+        b.read(&mut out); // 0–9
+        let mut half = vec![0i16; FRAMES];
+        b.read(&mut half); // the first half of 10, filled in
+        b.write_opus(10, &frames[10]); // arrives now
+        b.read(&mut half);
+        // Still the fill (seq 9 backwards, fading), not whatever was left in the slot.
+        let expected = (1000.0 * (1.0 - (FRAMES / 2 + 1) as f32 / FRAMES as f32)) as i16;
+        assert_eq!(half[0], expected);
+    }
+
+    #[test]
+    fn clearing_starts_opus_over() {
+        let b = JitterBuffer::default();
+        let frames = opus_frames(12);
+        for (seq, f) in frames.iter().enumerate() {
+            b.write_opus(seq as u32, f);
+        }
+        let mut out = vec![0i16; FRAMES * 2];
+        b.read(&mut out);
+        b.write_opus(12, &frames[0]); // a frame waiting to be decoded
+        b.clear();
+        let s = b.inner.lock().unwrap();
+        assert!(!s.opus_playing);
+        assert!(s.slot_opus.iter().all(|&o| !o));
+    }
+
+    #[test]
+    fn skipping_ahead_keeps_the_opus_decoder_in_step() {
+        let frames = opus_frames(60);
+        let b = JitterBuffer::default();
+        for seq in 0..10 {
+            b.write_opus(seq as u32, &frames[seq]);
+        }
+        let mut out = vec![0i16; FRAMES * 2];
+        b.read(&mut out); // plays 0
+        for seq in 10..40 {
+            b.write_opus(seq as u32, &frames[seq]); // a burst: too much queued
+        }
+        b.read(&mut out); // skips ahead to 30 (target 10)
+        // The same frames decoded one after another without skipping any.
+        let mut dec = opus::Decoder::new(48_000, opus::Channels::Stereo).unwrap();
+        let mut want = vec![0i16; FRAMES * 2];
+        for f in &frames[..=30] {
+            dec.decode(f, &mut want, false).unwrap();
+        }
+        assert_eq!(out, want);
     }
 }

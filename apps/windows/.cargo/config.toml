@@ -1,3 +1,8 @@
+# libopus (sound) is built by audiopus_sys with CMake when there's no system copy; its CMakeLists asks
+# for CMake 3.1, which CMake 4 refuses without this.
+[env]
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+
 # Cross-compiling from a Mac: rustup target add x86_64-pc-windows-gnu && brew install mingw-w64
 [target.x86_64-pc-windows-gnu]
 linker = "x86_64-w64-mingw32-gcc"

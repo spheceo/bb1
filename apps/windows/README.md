@@ -47,7 +47,7 @@ Rust. `src/core` is the protocol, crypto and connection logic (any platform); `s
 ### Build on a Mac
 
 ```sh
-rustup target add x86_64-pc-windows-gnu && brew install mingw-w64   # once
+rustup target add x86_64-pc-windows-gnu && brew install mingw-w64 cmake opus   # once (CMake builds libopus for Windows)
 cargo test                                                           # core checks
 cargo build --release --target x86_64-pc-windows-gnu                 # → target/x86_64-pc-windows-gnu/release/bb1.exe
 brew install makensis && scripts/installer.sh                        # → …/release/bb1-setup.exe (installer, from installer/bb1.nsi)

@@ -26,7 +26,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
 fi
 
 missing=()
-for lib in sdl3 libavcodec libswscale libpipewire-0.3 webkit2gtk-4.1; do
+for lib in sdl3 libavcodec libswscale libpipewire-0.3 webkit2gtk-4.1 opus; do
   pkg-config --exists "$lib" || missing+=("$lib")
 done
 if (( ${#missing[@]} )); then

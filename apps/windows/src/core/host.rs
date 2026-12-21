@@ -445,8 +445,9 @@ impl Host {
                     let frames: Vec<(u8, &[u8])> = recent
                         .iter()
                         .filter_map(|(q, f)| {
+                            // Compared in full: a frame 260 behind (kept through a long run of PCM) isn't 4 behind.
                             let age = seq.wrapping_sub(*q);
-                            OPUS_COPY_AGES.contains(&(age as u8)).then_some((age as u8, f.as_slice()))
+                            OPUS_COPY_AGES.iter().any(|&a| a as u32 == age).then_some((age as u8, f.as_slice()))
                         })
                         .collect();
                     let packet = crypto::seal_opus(seq, capture_us, &frames, &s.keys.video);
