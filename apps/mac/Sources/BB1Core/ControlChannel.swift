@@ -61,6 +61,8 @@ public final class ControlChannel {
     private var clientNonce = Data()
     private var hostNonce = Data()
     private var closed = false
+    /// Host: why this client was turned away. It usually hangs up first; that still counts as rejected.
+    private var rejection: String?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -149,7 +151,7 @@ public final class ControlChannel {
         guard !closed else { return }
         closed = true
         connection.cancel()
-        onClose?(reason)
+        onClose?(rejection.map { .rejected($0) } ?? reason)
         onClose = nil
         onMessage = nil
         onAuthenticated = nil
@@ -374,6 +376,7 @@ public final class ControlChannel {
     }
 
     private func rejectAndClose(_ reason: String) {
+        rejection = reason
         writePlain(.authFailed(reason))
         queue.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.close(.rejected(reason)) }
     }

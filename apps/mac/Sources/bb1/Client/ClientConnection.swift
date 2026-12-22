@@ -101,6 +101,8 @@ final class ClientConnection {
     private var goodRoute = 0
     private var failures = 0
     private var everWelcomed = false
+    /// Why the host wouldn't take our Tailscale account, once we've moved on to pairing with a code.
+    private var tailscaleRefusal: String?
     private var control: ControlChannel?
     private var udp: NWConnection?
     private var keys: SessionKeys?
@@ -252,6 +254,19 @@ final class ClientConnection {
             guard let self, g == self.gen else { return }
             switch reason {
             case .rejected(let why):
+                if case .tailscale = self.target.auth {
+                    // Another account, or the host couldn't ask Tailscale: pair with a code instead.
+                    Log.info("client: no Tailscale sign-in (\(why)); pairing with a code")
+                    self.tailscaleRefusal = why
+                    self.target.auth = .code
+                    self.teardown()
+                    self.connect()
+                    return
+                }
+                if let refusal = self.tailscaleRefusal, why.contains("turned off") {
+                    self.end("Couldn't sign in: \(refusal), and \(why).")
+                    return
+                }
                 if case .device = self.target.auth, why.contains("doesn't remember") {
                     // The host forgot us: drop the stale pairing so the next try pairs again.
                     KnownHost.store.save(KnownHost.store.load().filter { $0.name != self.target.label })

@@ -572,8 +572,11 @@ final class HostController {
                 if let who, let me, who == me {
                     Log.info("host: Tailscale says \(request.deviceName) belongs to \(who): letting it in")
                     reply(.tailscaleVerified)
+                } else if let who, let me {
+                    reply(.reject("\(who) isn't this Mac's Tailscale account (\(me))"))
                 } else {
-                    reply(.reject("\(who ?? "that device") isn't this Mac's Tailscale account\(me.map { " (\($0))" } ?? "")"))
+                    Log.info("host: Tailscale didn't say \(who == nil ? "whose device \(address) is" : "which account this Mac is on")")
+                    reply(.reject("this Mac couldn't check with Tailscale whose device that is"))
                 }
             }
         case "code":
@@ -682,7 +685,7 @@ final class HostController {
         updateClipboard()
         updateCursor()
         if !HostController.hasAccessibility {
-            channel.send(.notice("The host can't control the mouse or keyboard yet: allow bb1 in System Settings → Privacy & Security → Accessibility on the host."))
+            channel.send(.notice("The host can't control the mouse or keyboard yet: allow bb1 in System Settings → Privacy & Security → \(Permissions.controlName) on the host."))
         }
         if let error = pipeline.counters.get.lastError {
             channel.send(.notice(error))

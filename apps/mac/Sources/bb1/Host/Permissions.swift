@@ -13,6 +13,22 @@ enum Permissions {
     static var screenRecording: Bool { CGPreflightScreenCaptureAccess() }
     static var accessibility: Bool { AXIsProcessTrusted() }
 
+    /// What System Settings → Privacy & Security calls the Accessibility permission. macOS 27 renamed it, and
+    /// 27.3 split it: "Accessibility" is only for assistive tools there, bb1 belongs in the other list.
+    static var controlName: String {
+        if macOS(27, 3) { return "System & App Protection Override" }
+        return macOS(27, 0) ? "Device Control and Data Access" : "Accessibility"
+    }
+
+    /// How to switch it on, where it's more than a switch next to bb1.
+    static var controlSteps: String? {
+        macOS(27, 3) ? "In Privacy & Security, click +, pick bb1 and choose Override System Protections" : nil
+    }
+
+    private static func macOS(_ major: Int, _ minor: Int) -> Bool {
+        ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 0))
+    }
+
     private static var mayPrompt: Bool { ProcessInfo.processInfo.environment["BB1_NO_PROMPT"] == nil }
     private static let repairedKey = "bb1.permissionsRepairedForBuild"
     /// Services reset since bb1 started. A permission switched on can read as missing until bb1 restarts
@@ -30,7 +46,7 @@ enum Permissions {
         let firstTime = UserDefaults.standard.integer(forKey: repairedKey) != BB1.build
         if firstTime {
             UserDefaults.standard.set(BB1.build, forKey: repairedKey)
-            Log.info("permissions: \([missingScreen ? "Screen Recording" : nil, missingAccessibility ? "Accessibility" : nil].compactMap { $0 }.joined(separator: " and ")) not working; clearing bb1's old entries and asking again")
+            Log.info("permissions: \([missingScreen ? "Screen Recording" : nil, missingAccessibility ? controlName : nil].compactMap { $0 }.joined(separator: " and ")) not working; clearing bb1's old entries and asking again")
         }
         if missingScreen {
             if firstTime { reset(["ScreenCapture"]) }
@@ -54,7 +70,9 @@ enum Permissions {
             reset(["Accessibility", "PostEvent", "ListenEvent"])
             promptAccessibility()
         }
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+        // From 27.3 on that link could open the list bb1 can't be added to; open Privacy & Security itself.
+        let pane = macOS(27, 3) ? "" : "?Privacy_Accessibility"
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security\(pane)")!)
     }
 
     private static func promptAccessibility() {

@@ -54,7 +54,7 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
       s.controllerDriver = { state: "missing" };
       s.sharing.note = "Needs an NVIDIA graphics card.";
     } else {
-      s.permissions = { screenRecording: true, accessibility: false };
+      s.permissions = { screenRecording: true, accessibility: false, accessibilityName: "System & App Protection Override", accessibilitySteps: "In Privacy & Security, click +, pick bb1 and choose Override System Protections" };
       s.app = { openAtLogin: true, keepRunning: true, dock: "open" };
     }
   }

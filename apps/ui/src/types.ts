@@ -127,7 +127,14 @@ export interface State {
   /** Windows: the ViGEmBus driver friends' controllers need. */
   controllerDriver?: { state: "ready" | "missing" | "downloading" | "installing" | "failed"; error?: string };
   /** Mac: what sharing needs from System Settings. */
-  permissions?: { screenRecording: boolean; accessibility: boolean };
+  permissions?: {
+    screenRecording: boolean;
+    accessibility: boolean;
+    /** What this macOS calls the Accessibility permission (renamed in 27, again in 27.3). */
+    accessibilityName?: string;
+    /** How to allow it, where it takes more than a switch. */
+    accessibilitySteps?: string;
+  };
   /** Mac: how bb1 sits on this computer. */
   app?: { openAtLogin: boolean; keepRunning: boolean; dock: "always" | "open" | "never" };
 }

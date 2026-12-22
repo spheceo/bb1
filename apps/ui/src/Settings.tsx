@@ -83,7 +83,10 @@ function SharingTab({ state, setSharing, onForgetAll }: { state: State; setShari
           </Row>
         )}
         {state.permissions && !state.permissions.accessibility && (
-          <Row title="Accessibility" detail="Needed so your other computers can control this one">
+          <Row
+            title={state.permissions.accessibilityName ?? "Accessibility"}
+            detail={state.permissions.accessibilitySteps ?? "Needed so your other computers can control this one"}
+          >
             <button className="button small" onClick={() => send({ cmd: "fixPermission", which: "accessibility" })}>
               Allow…
             </button>

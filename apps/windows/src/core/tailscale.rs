@@ -32,6 +32,8 @@ fn cli() -> Option<String> {
 
 fn run(args: &[&str]) -> Option<Vec<u8>> {
     let mut cmd = Command::new(cli().unwrap_or_else(|| "tailscale".into()));
+    // On a Mac, Tailscale.app's program needs telling that it's the command-line tool (see Tailscale.swift).
+    cmd.env("TAILSCALE_BE_CLI", "1");
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null());
     #[cfg(windows)]
     {

@@ -39,6 +39,10 @@ public enum Tailscale {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: cli)
         task.arguments = args
+        // Tailscale.app's program is both the app and the command-line tool, and picks by whether it seems
+        // to run in a terminal (SHLVL, TERM…). bb1 has none of those, so without this it starts as the app
+        // and never answers: on a Mac without Tailscale's CLI installed, nobody could sign in.
+        task.environment = ProcessInfo.processInfo.environment.merging(["TAILSCALE_BE_CLI": "1"]) { $1 }
         let out = Pipe()
         task.standardOutput = out
         task.standardError = Pipe()

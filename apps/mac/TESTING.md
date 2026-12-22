@@ -47,7 +47,7 @@ The dashboard's Client tab lists **Your Macs**: hosts on your home network, Macs
 
 How each Mac signs in, without a key:
 
-- **On your Tailscale account:** the host asks Tailscale who the device belongs to. If it's your account, it's let in. Works at home and away (school, etc.).
+- **On your Tailscale account:** the host asks Tailscale who the device belongs to. If it's your account, it's let in. Works at home and away (school, etc.). If it's another account, or the host can't ask Tailscale, you get a 6-digit code instead.
 - **Not on Tailscale (first time only):** the button says **Pair…**. A 6-digit code appears on the host's screen; type it on the client. You do this once.
 - **Every time after that:** the two Macs remember each other, so it's just Connect, even on the home network without Tailscale.
 - Your old pairing key still works once and is turned into a remembered pairing automatically.
@@ -56,7 +56,7 @@ On the host's dashboard (Host tab) you can see paired Macs, forget them, and tur
 
 **Testing Tailscale lag at home:** when a Mac is reachable both ways, its row has a **Home network / Tailscale** picker. Pick Tailscale, connect, and turn on stats (⌘I, or Stream → Show Stats): the stats show *Tailscale · direct* (fast path) or *Tailscale · relayed* (through Tailscale's servers, slower). Away from home, the M1 shows up the same way, over Tailscale.
 
-Optional: System Settings → Privacy & Security → **Accessibility** → turn on **bb1** on the M4, so Cmd+Tab and Cmd+Space go to the M1.
+Optional: System Settings → Privacy & Security → **Accessibility** (macOS 27: **Device Control and Data Access**; 27.3 and later: **System & App Protection Override**, add bb1 with +) → turn on **bb1** on the M4, so Cmd+Tab and Cmd+Space go to the M1.
 
 ## The dashboard and menu bar
 

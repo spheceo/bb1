@@ -791,7 +791,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
         if let notice { lines.append(notice.hasPrefix("The host") ? .warning(notice) : .notice(notice)) }
         if showStats, let s = lastStats {
             lines.append(.stat(s.summary))
-            lines.append(.stat("system shortcuts \(keyboard.hasSystemShortcuts ? "go to the host" : "stay here (allow Accessibility)") · input \(settings.input.title.lowercased()) · sound \(settings.sound ? "on" : "muted")"))
+            lines.append(.stat("system shortcuts \(keyboard.hasSystemShortcuts ? "go to the host" : "stay here (allow \(Permissions.controlName))") · input \(settings.input.title.lowercased()) · sound \(settings.sound ? "on" : "muted")"))
             lines.append(.hint("Off the picture, this Mac has control. ⌘⎋ gives it back · ⌃⌘F full screen · ⌘I stats"
                                + ((displays?.displays.count ?? 0) > 1 ? " · ⌃⌥←/→ host's screens" : "")))
         }

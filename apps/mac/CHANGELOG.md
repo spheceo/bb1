@@ -5,6 +5,13 @@ bigger release. Before that, updates were nightlies: GitHub pre-releases `bb1 ni
 and up to build 25 test builds (tag `build-<N>`). A nightly can still be made to try something out; it reaches only the Nightly
 channel (Settings → App → Updates).
 
+## v0.0.2 — 2026-12-22
+
+- **Signing in with Tailscale works without its command-line tool:** on a Mac where only Tailscale's app was installed, bb1 couldn't ask it who was connecting, and turned away your own computers with "that device isn't this Mac's Tailscale account". Tailscale's program opens as the app unless it's told to be the command-line tool; bb1 now tells it.
+- **A code instead of a dead end:** when Tailscale sign-in is refused (another account, or the check didn't work), bb1 asks for a 6-digit code instead of giving up, so a friend on another account can connect over Tailscale too. If the check itself failed, it says that rather than blaming the account.
+- **Turned-away computers are in the log:** a Mac didn't write down most refusals, because the other computer hung up first.
+- **macOS 27's new permission names:** what used to be Accessibility is "Device Control and Data Access" in macOS 27 and "System & App Protection Override" in 27.3. bb1 now uses the name your Mac does, and says how to add it on 27.3.
+
 ## v0.0.1 — 2026-12-22
 
 - **Updates are versions now:** v0.0.1, then v0.0.2, instead of a nightly each time. The Nightly channel gets them too (it used to get nightlies only, so it would have missed every release); Stable, now the default for a new install, gets nothing but versions. bb1 on Windows and Linux knows its version (it only knew nightly numbers), and Windows lists the same version under Installed apps.

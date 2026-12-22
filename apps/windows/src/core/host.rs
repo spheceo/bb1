@@ -630,9 +630,10 @@ fn handshake(shared: &Arc<Shared>, stream: &mut TcpStream, connection_id: u64) -
                     logi!("host: Tailscale says {} belongs to {who}: letting it in", hello.name);
                     Vec::new()
                 }
-                (who, me) => {
-                    let me = me.map(|m| format!(" ({m})")).unwrap_or_default();
-                    return Err(reject(stream, &format!("{} isn't this PC's Tailscale account{me}", who.unwrap_or_else(|| "that device".into()))));
+                (Some(who), Some(me)) => return Err(reject(stream, &format!("{who} isn't this PC's Tailscale account ({me})"))),
+                (who, _) => {
+                    logi!("host: Tailscale didn't say {}", if who.is_none() { format!("whose device {ip} is") } else { "which account this PC is on".into() });
+                    return Err(reject(stream, "this PC couldn't check with Tailscale whose device that is"));
                 }
             }
         }

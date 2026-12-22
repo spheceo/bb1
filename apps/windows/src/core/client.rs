@@ -353,6 +353,8 @@ impl Client {
 fn supervise(shared: Arc<Shared>) {
     let mut retry = 0.25;
     let mut retried_after_forgotten = false;
+    // Why the host wouldn't take our Tailscale account, once we've moved on to pairing with a code.
+    let mut tailscale_refusal: Option<String> = None;
     let mut ever_welcomed = false;
     let mut failed_before_welcome = 0;
     // Which route worked last, and how many tries in a row failed since.
@@ -400,6 +402,17 @@ fn supervise(shared: Arc<Shared>) {
                     logi!("client: the Mac forgot this PC; signing in again ({})", t.auth.mode());
                     continue;
                 }
+                if matches!(t.auth, Auth::Tailscale) {
+                    // Another account, or the host couldn't ask Tailscale: pair with a code instead.
+                    logi!("client: no Tailscale sign-in ({why}); pairing with a code");
+                    t.auth = Auth::Code;
+                    tailscale_refusal = Some(why);
+                    continue;
+                }
+                let why = match &tailscale_refusal {
+                    Some(refusal) if why.contains("turned off") => format!("{refusal}, and {why}"),
+                    _ => why,
+                };
                 let why = if why.ends_with('.') { why } else { format!("{why}.") };
                 logi!("client: couldn't sign in: {why}");
                 drop(t);

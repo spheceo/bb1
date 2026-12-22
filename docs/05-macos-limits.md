@@ -7,7 +7,7 @@ Things macOS imposes that no app can fully get around. bb1 handles them as well 
 | Side | Permission | Why |
 |---|---|---|
 | Host | Screen & System Audio Recording | Capture |
-| Host | Accessibility | Inject mouse and keyboard |
+| Host | Accessibility (macOS 27: Device Control and Data Access; 27.3: System & App Protection Override) | Inject mouse and keyboard |
 | Client | Accessibility (or Input Monitoring) | Capture Cmd+Tab and other system shortcuts while focused |
 | Host | Local Network | Bonjour and LAN connections |
 

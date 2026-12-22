@@ -796,7 +796,7 @@ final class SettingsPage: NSView {
                                    small("Allow…", .primary, #selector(openScreen))))
             }
             if !HostController.hasAccessibility {
-                sharing.append(row("Accessibility", "Needed so your other computers can control this one",
+                sharing.append(row(Permissions.controlName, Permissions.controlSteps ?? "Needed so your other computers can control this one",
                                    small("Allow…", .primary, #selector(openAccessibility))))
             }
             let addresses = HostRole.addresses().map { "\($0.1)\($0.0.hasPrefix("utun") ? " Tailscale" : "")" }.joined(separator: "   ")

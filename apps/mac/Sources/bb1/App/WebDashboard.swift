@@ -420,7 +420,10 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
         if let lastEnded { state["lastEnded"] = lastEnded }
         if let pill = updatePill() { state["update"] = pill }
         if app.isHosting {
-            state["permissions"] = ["screenRecording": Permissions.screenRecording, "accessibility": Permissions.accessibility]
+            var permissions: [String: Any] = ["screenRecording": Permissions.screenRecording, "accessibility": Permissions.accessibility,
+                                              "accessibilityName": Permissions.controlName]
+            if let steps = Permissions.controlSteps { permissions["accessibilitySteps"] = steps }
+            state["permissions"] = permissions
         }
         guard JSONSerialization.isValidJSONObject(state),
               let data = try? JSONSerialization.data(withJSONObject: state) else {

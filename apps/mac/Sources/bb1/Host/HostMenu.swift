@@ -288,7 +288,7 @@ final class HostPanel: NSObject {
         }
         lines.append("Old pairing key (only for older bb1 versions): \(h.key.display)")
         lines.append("Screen Recording: \(HostController.hasScreenRecording ? "✓ allowed" : "⚠️ not allowed")")
-        lines.append("Accessibility:    \(HostController.hasAccessibility ? "✓ allowed" : "⚠️ not allowed")")
+        lines.append("\(Permissions.controlName): \(HostController.hasAccessibility ? "✓ allowed" : "⚠️ not allowed")")
         lines.append("")
         lines.append("Recent log:")
         lines.append(contentsOf: HostPanel.tail(Log.fileURL, lines: 40))
