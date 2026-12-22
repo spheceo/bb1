@@ -6,6 +6,8 @@
 //!   Windows), computers' screenshots at /preview/<name>.
 //! - The window is a plain Win32 window ("bb1Home", like the native one) with the web view filling
 //!   it. It's still the app's event window (WM_APP_EVENT) and hides instead of closing.
+//! - The window has no title bar: the page reaches its top edge, draws its buttons, and asks for it to be
+//!   moved and resized from there (`grab`). The other edges are Windows' own.
 //! - Without WebView2 (an old Windows 10 that never got it), `create` returns None and connect.rs
 //!   draws the window itself, as before.
 //! - WebView2's data (cache, local storage) lives in %LOCALAPPDATA%\bb1\WebView2: next to bb1.exe
@@ -26,6 +28,8 @@ use std::cell::RefCell;
 use std::num::NonZeroIsize;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 use wry::http::{Response, header::CONTENT_TYPE};
@@ -121,7 +125,7 @@ pub fn create() -> Option<HWND> {
         let (ww, wh) = (work.right - work.left, work.bottom - work.top);
         let w = crate::win::util::scale(hwnd, 1220).min(ww * 9 / 10);
         let h = crate::win::util::scale(hwnd, 760).min(wh * 9 / 10);
-        let _ = SetWindowPos(hwnd, None, work.left + (ww - w) / 2, work.top + (wh - h) / 2, w, h, SWP_NOZORDER);
+        let _ = SetWindowPos(hwnd, None, work.left + (ww - w) / 2, work.top + (wh - h) / 2, w, h, SWP_NOZORDER | SWP_FRAMECHANGED);
 
         let directory = Directory::start(|| app::post(UiEvent::HostsChanged));
         let updater = Updater::start(|| app::post(UiEvent::HostsChanged));
@@ -230,14 +234,17 @@ pub fn hide() {
 }
 
 pub fn show(message: &str) {
-    let Some((hwnd, dir, updater)) = with(|w| {
+    let Some((hwnd, dir, updater, asking)) = with(|w| {
         w.ended = (!message.is_empty()).then(|| message.to_string());
         w.status.clear();
         w.connected = false;
-        (w.hwnd, w.directory.clone(), w.updater.clone())
+        (w.hwnd, w.directory.clone(), w.updater.clone(), w.asking.take())
     }) else {
         return;
     };
+    if let Some((_, reply)) = asking {
+        let _ = reply.send(None); // that connection is over
+    }
     dir.set_active(true);
     dir.refresh_now();
     updater.check_soon();
@@ -304,6 +311,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        WM_NCCALCSIZE if wparam.0 != 0 => {
+            // The page goes all the way up: no title bar, but Windows' own borders (and shadow) on the other sides.
+            let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
+            let top = params.rgrc[0].top;
+            let r = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            if r.0 != 0 {
+                return r;
+            }
+            // A maximized window reaches past the screen by the width of its border.
+            let past = if unsafe { IsZoomed(hwnd) }.as_bool() { border(hwnd) } else { 0 };
+            unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) }.rgrc[0].top = top + past;
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            post_push(); // maximized, or not any more
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_GETMINMAXINFO => {
             let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
             info.ptMinTrackSize = POINT { x: crate::win::util::scale(hwnd, 480), y: crate::win::util::scale(hwnd, 420) };
@@ -324,6 +348,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_CLOSE => {
+            // Closed while connecting: never mind, then.
+            if app::client().is_some() && !crate::win::stream::shown() {
+                app::disconnect();
+            }
             // bb1 keeps running by the clock (sharing, updates); Quit is in the icon's menu.
             unsafe {
                 let _ = ShowWindow(hwnd, SW_HIDE);
@@ -335,6 +363,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn border(hwnd: HWND) -> i32 {
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd);
+        GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+    }
+}
+
+/// The page got a press on its top or its edge: from here on it's as if that was the title bar (HTCAPTION)
+/// or the window's border (HTTOP…).
+fn grab(hwnd: HWND, part: u32) {
+    unsafe {
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let _ = ReleaseCapture();
+        let at = LPARAM(((p.y as u16 as u32) << 16 | p.x as u16 as u32) as i32 as isize);
+        let _ = PostMessageW(Some(hwnd), WM_NCLBUTTONDOWN, WPARAM(part as usize), at);
     }
 }
 
@@ -419,8 +466,14 @@ fn state() -> Option<Value> {
             "askingCode": asking,
         })
     });
+    let maximized = unsafe { IsZoomed(hwnd) }.as_bool();
     Some(json!({
         "platform": "windows",
+        "frame": {
+            "buttons": ["minimize", "maximize", "close"],
+            "maximized": maximized,
+            "edges": ["top", "topLeft", "topRight"],
+        },
         "me": store::device_name(),
         "build": crate::core::updater::build_name(crate::core::updater::BUILD),
         "tailscaleRunning": dir.tailscale_running(),
@@ -464,6 +517,36 @@ fn command(c: &Value) {
                 d.set_active(true);
             }
         }
+        "look" => {
+            if let Some(d) = with(|w| w.directory.clone()) {
+                d.look(&s("name"), c.get("width").and_then(Value::as_i64).unwrap_or(0));
+            }
+            return;
+        }
+        "dragWindow" => return on_window(|hwnd| grab(hwnd, HTCAPTION)),
+        "resizeWindow" => {
+            let part = match s("edge").as_str() {
+                "topLeft" => HTTOPLEFT,
+                "topRight" => HTTOPRIGHT,
+                _ => HTTOP,
+            };
+            return on_window(move |hwnd| grab(hwnd, part));
+        }
+        "zoomWindow" => {
+            return on_window(|hwnd| unsafe {
+                let _ = ShowWindow(hwnd, if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+            });
+        }
+        "minimizeWindow" => {
+            return on_window(|hwnd| unsafe {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            });
+        }
+        "closeWindow" => {
+            return on_window(|hwnd| unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            });
+        }
         "connect" => {
             let (address, label) = (s("address"), s("label"));
             with(|w| w.ended = None);
@@ -476,7 +559,7 @@ fn command(c: &Value) {
                 let _ = reply.send((!code.is_empty()).then_some(code));
             }
             // Back to the stream while it's open.
-            if crate::win::stream::hwnd().is_some() {
+            if crate::win::stream::shown() {
                 run_later(hide);
             }
         }
@@ -558,6 +641,12 @@ fn command(c: &Value) {
         other => logi!("ui: unknown command {other}"),
     }
     post_push();
+}
+
+fn on_window(f: impl FnOnce(HWND) + 'static) {
+    if let Some(hwnd) = with(|w| w.hwnd) {
+        run_later(move || f(hwnd));
+    }
 }
 
 /// Runs `f` on the UI thread after the current WebView2 callback (as a queued UI event).

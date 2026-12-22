@@ -84,8 +84,27 @@ export interface MutedApp {
   muted: boolean;
 }
 
+export type Page = "computers" | "settings";
+
+export type Edge = "top" | "bottom" | "left" | "right" | "topLeft" | "topRight" | "bottomLeft" | "bottomRight";
+
+/** The window has no title bar: the page reaches its top edge, and moves and closes the window itself. */
+export interface Frame {
+  /** Mac: the system's window buttons sit over the page. How far they reach from the left, and the middle
+   *  of their row (px). */
+  left?: number;
+  middle?: number;
+  /** The buttons the page draws, in order (Windows, Linux). */
+  buttons?: ("minimize" | "maximize" | "close")[];
+  maximized?: boolean;
+  /** The edges the page has to resize the window by; the system takes care of the others. */
+  edges?: Edge[];
+}
+
 export interface State {
   platform: Platform;
+  /** Absent: the window still has a title bar. */
+  frame?: Frame;
   /** This computer's name. */
   me: string;
   /** "nightly-38" */
@@ -117,13 +136,23 @@ export type Command =
   | { cmd: "connect"; address: string; label: string }
   | { cmd: "disconnect" }
   | { cmd: "sendCode"; code: string }
-  | { cmd: "setSharing"; on: boolean }
+  /** The computer being looked at, and how many pixels wide its picture is shown: that one comes sharp. */
+  | { cmd: "look"; name: string; width: number }
+  /** `confirmed`: the page already asked whether to cut off who's watching. */
+  | { cmd: "setSharing"; on: boolean; confirmed?: boolean }
   | { cmd: "setViewerAccess"; id: number; what: "mouse" | "keyboard" | "controller"; on: boolean }
   | { cmd: "disconnectViewer"; id: number }
   | { cmd: "setSettings"; settings: Partial<Settings> }
   | { cmd: "openLogs" }
   | { cmd: "dismissEnded" }
   | { cmd: "ready" }
+  // The window (see Frame)
+  | { cmd: "dragWindow" }
+  /** A double click on the top: whatever that does to a window here (fills the screen, or back). */
+  | { cmd: "zoomWindow" }
+  | { cmd: "minimizeWindow" }
+  | { cmd: "closeWindow" }
+  | { cmd: "resizeWindow"; edge: Edge }
   // Updates
   | { cmd: "update" }
   | { cmd: "updateComputer"; name: string }

@@ -14,8 +14,15 @@ final class HostPreviews {
     /// The first build whose host answers preview requests.
     static let minimumHostBuild = 15
     private static let interval: TimeInterval = 4
-    /// One screenshot fills the dashboard window (hosts send 1600 at most).
-    private static let maxWidth = 1600
+    /// Wide enough for any Mac's thumbnail, and to look right the moment you pick it.
+    private static let width = 1600
+    /// The widest worth asking for (hosts older than nightly-50 send 1600 at most).
+    private static let maxWidth = 3840
+    /// The picture that fills the dashboard is asked for at the window's own pixels, every time; the others
+    /// (small ones in the corner) every third time.
+    private var looked: (name: String, width: Int)?
+    /// A big picture that took longer than this to arrive isn't worth it on this connection.
+    private static let slow: TimeInterval = 2.5
 
     struct Preview {
         var image: CGImage
@@ -30,6 +37,9 @@ final class HostPreviews {
         let channel: ControlChannel
         var timer: Timer?
         var sentAt: Date?
+        var ticks = 0
+        /// The connection is too slow for big pictures.
+        var small = false
         /// The host answers pings (build 24+), so latency is the real round trip, not the picture's download.
         var answersPings = false
         init(channel: ControlChannel) { self.channel = channel }
@@ -75,9 +85,9 @@ final class HostPreviews {
             guard let self, let session else { return }
             HostUpdates.shared.note(build: session.channel.peerBuild, for: name)
             guard session.channel.peerBuild >= HostPreviews.minimumHostBuild else { self.close(name); return }
-            self.request(session)
+            self.request(session, name)
             session.timer = Timer.scheduledTimer(withTimeInterval: HostPreviews.interval, repeats: true) { [weak self, weak session] _ in
-                if let session { self?.request(session) }
+                if let session { self?.request(session, name) }
             }
         }
         channel.onMessage = { [weak self, weak session] message in
@@ -103,10 +113,23 @@ final class HostPreviews {
         session.channel.close(.closed("dashboard closed"))
     }
 
-    private func request(_ session: Session) {
+    /// This Mac's picture fills the dashboard now, that many pixels wide: get it sharp, right away.
+    func look(at name: String, width: Int) {
+        let before = looked
+        looked = (name, min(max(width, HostPreviews.width), HostPreviews.maxWidth))
+        guard before?.name != name || width > (before?.width ?? 0), let session = sessions[name],
+              session.timer != nil else { return }
+        session.ticks = 0
+        request(session, name)
+    }
+
+    private func request(_ session: Session, _ name: String) {
         session.channel.send(.ping(PingMsg(seq: 0, clientUs: Clock.nowUs(), received: 0, decoded: 0, displayed: 0)))
+        let big = looked?.name == name
+        defer { session.ticks += 1 }
+        guard big || session.ticks % 3 == 0 else { return }
         session.sentAt = Date()
-        session.channel.send(.requestPreview(maxWidth: HostPreviews.maxWidth))
+        session.channel.send(.requestPreview(maxWidth: big && !session.small ? looked!.width : HostPreviews.width))
     }
 
     private func received(_ pong: PongMsg, from name: String, session: Session) {
@@ -121,6 +144,11 @@ final class HostPreviews {
             latencyMs[name] = max(1, Date().timeIntervalSince(sent) * 1000 - preview.captureMs)
         }
         failedAt[name] = nil
+        if let sent = session.sentAt, looked?.name == name, !session.small,
+           Date().timeIntervalSince(sent) - preview.captureMs / 1000 > HostPreviews.slow {
+            Log.info("previews: \(name) is on a slow connection; asking for smaller pictures")
+            session.small = true
+        }
         if let jpeg = preview.jpeg, let image = HostPreviews.decode(jpeg) {
             previews[name] = Preview(image: image, at: Date())
             try? jpeg.write(to: HostPreviews.cacheURL(name), options: .atomic)

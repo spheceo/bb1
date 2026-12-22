@@ -1,29 +1,48 @@
-import { useEffect, useRef, useState } from "react";
-import { Download, Gamepad2, Keyboard, MoreHorizontal, MousePointer2, Plus, Settings as Gear, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUpCircle, Download, Gamepad2, Keyboard, Link2Off, MoreHorizontal, MousePointer2, Pencil, Plus, Settings as Gear, X } from "lucide-react";
 import { onState, previewUrl, send } from "./bridge";
-import type { Computer, ModifierLayout, State, Viewer } from "./types";
-
-type Page = "computers" | "settings";
+import { Connecting, useAttempt } from "./Connecting";
+import { Dialog, Mark, Segmented, Toggle, useDismiss, usePresence } from "./controls";
+import { useWindowDrag, WindowFrame } from "./Frame";
+import { noun, SettingsPanel } from "./Settings";
+import type { Computer, Page, State, Viewer } from "./types";
 
 export function App() {
   const [state, setState] = useState<State | null>(null);
   const [page, setPage] = useState<Page>(new URLSearchParams(location.search).get("page") === "settings" ? "settings" : "computers");
   const [adding, setAdding] = useState(false);
   const [sharingOpen, setSharingOpen] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [chosen, choose] = useChosen();
   useEffect(() => onState(setState), []);
+  useEffect(() => {
+    window.bb1Show = setPage;
+  }, []);
+  const attempt = useAttempt(state);
+  useWindowDrag(state);
 
   const computers = state?.computers.filter((c) => c.name.toLowerCase() !== state.me.toLowerCase()) ?? [];
-  // The one you picked; before that, the one you're connected to, or the first that's there.
+  // The one you're connecting to; else the one you picked; before that, the one you're connected to, or
+  // the first that's there.
   const current =
-    computers.find((c) => c.name === chosen) ?? computers.find((c) => c.name === state?.stream?.label) ?? computers.find((c) => c.online) ?? computers[0];
-  const covered = page === "settings" || !!state?.sharing.pairing;
+    computers.find((c) => c.name === attempt?.label) ??
+    computers.find((c) => c.name === chosen) ??
+    computers.find((c) => c.name === state?.stream?.label) ??
+    computers.find((c) => c.online) ??
+    computers[0];
+  const pairing = state?.sharing.pairing;
+  const busy = !!attempt || !!pairing;
+  const settings = usePresence(page === "settings", 160);
+  const covered = usePresence(busy, 320);
+  // Once its screen has opened out of the face, it's there already: nothing left to bring back into focus.
+  const opened = useRef(false);
+  if (busy) opened.current = attempt?.phase === "found";
+  useLook(current?.name);
 
   // ← and → pick a computer, Return connects.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (page === "settings" && e.key === "Escape") return setPage("computers");
-      if (!state || !current || covered || adding || state.stream?.askingCode || document.querySelector(".modal, .menu")) return;
+      if (!state || !current || busy || document.querySelector("[role=dialog], .menu")) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         const next = computers[computers.indexOf(current) + (e.key === "ArrowLeft" ? -1 : 1)];
@@ -36,35 +55,78 @@ export function App() {
     return () => document.removeEventListener("keydown", key);
   });
 
-  if (!state) return <div className="app loading" />;
-  const pairing = state.sharing.pairing;
+  if (!state) return null;
+  // Someone's watching: they'd be cut off, so ask first.
+  const setSharing = (on: boolean) => (!on && state.sharing.viewers.length > 0 ? setStopping(true) : send({ cmd: "setSharing", on }));
+  const watching = state.sharing.viewers.map((v) => shortName(v.name, state)).join(" and ");
+  const frame = state.frame;
+  const room = {
+    "--left-room": `${frame?.left ?? 0}px`,
+    "--right-room": `${(frame?.buttons?.length ?? 0) * 40}px`,
+    "--middle": `${frame?.middle ?? 32}px`,
+  } as React.CSSProperties;
   return (
-    <div className="app">
-      <Backdrop c={current} state={state} dimmed={covered} />
-      <Header state={state} page={page} setPage={setPage} onAdd={() => setAdding(true)} sharingOpen={sharingOpen} setSharingOpen={setSharingOpen} />
-      {pairing ? (
-        <PairingCode device={shortName(pairing.device, state)} code={pairing.code} />
-      ) : current ? (
-        <div className="stage">
+    <div className={`app ${busy ? "busy" : ""}`} style={room}>
+      <Backdrop c={current} computers={computers} state={state} />
+      <Header state={state} setPage={setPage} onAdd={() => setAdding(true)} sharingOpen={sharingOpen} setSharingOpen={setSharingOpen} setSharing={setSharing} />
+      {current ? (
+        <div className="stage" inert={busy}>
           <Current key={current.name} c={current} state={state} />
           {computers.length > 1 && <Strip computers={computers} current={current} state={state} choose={choose} />}
         </div>
       ) : (
-        <Empty state={state} />
+        !busy && <Empty state={state} />
       )}
-      {page === "settings" && <SettingsPage state={state} />}
-      {state.lastEnded && (
-        <div className="toast" role="status">
+      {state.lastEnded && !attempt && (
+        <div className="toast glass" role="status">
           <span>{state.lastEnded}</span>
           <button className="icon-button small" onClick={() => send({ cmd: "dismissEnded" })} title="Dismiss">
             <X size={14} />
           </button>
         </div>
       )}
+      {covered && !(covered === "out" && opened.current) && <div className={`veil ${covered}`}>{current && <Shot c={current} state={state} />}</div>}
+      {pairing ? (
+        <PairingCode device={shortName(pairing.device, state)} code={pairing.code} />
+      ) : (
+        attempt && <Connecting attempt={attempt} name={shortName(attempt.label, state)} screen={current && current.name === attempt.label && <Shot c={current} state={state} />} />
+      )}
+      {settings && <SettingsPanel state={state} setSharing={setSharing} leaving={settings === "out"} onClose={() => setPage("computers")} />}
       {adding && <AddByAddress onClose={() => setAdding(false)} />}
-      {state.stream?.askingCode && <CodeEntry host={shortName(state.stream.askingCode, state)} />}
+      {stopping && (
+        <Dialog
+          title={`Stop sharing this ${noun(state)}?`}
+          detail={watching ? `${watching} will be disconnected.` : "Your other computers won’t be able to reach it."}
+          ok="Stop sharing"
+          onCancel={() => setStopping(false)}
+          onOk={() => {
+            setStopping(false);
+            send({ cmd: "setSharing", on: false, confirmed: true });
+          }}
+        />
+      )}
+      <WindowFrame state={state} />
     </div>
   );
+}
+
+/** Tells the app which computer fills the window, and at how many pixels, so that one's picture comes sharp. */
+function useLook(name: string | undefined) {
+  useEffect(() => {
+    if (!name) return;
+    const tell = () => send({ cmd: "look", name, width: Math.ceil(window.innerWidth * window.devicePixelRatio) });
+    tell();
+    let t = 0;
+    const resized = () => {
+      clearTimeout(t);
+      t = window.setTimeout(tell, 500);
+    };
+    window.addEventListener("resize", resized);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("resize", resized);
+    };
+  }, [name]);
 }
 
 /** The computer you last picked, remembered between runs where the web view allows it. */
@@ -107,48 +169,35 @@ function shortName(name: string, state: State): string {
   return clash ? name : short;
 }
 
-function noun(state: State) {
-  return state.platform === "mac" ? "Mac" : state.platform === "windows" ? "PC" : "computer";
-}
-
 // MARK: Header
 
 function Header(p: {
   state: State;
-  page: Page;
   setPage: (p: Page) => void;
   onAdd: () => void;
   sharingOpen: boolean;
   setSharingOpen: (open: boolean) => void;
+  setSharing: (on: boolean) => void;
 }) {
   const { state } = p;
-  // The Mac app presses "Settings" (.icon-button) and "Done" (.pill.link) itself: WebDashboard.show.
   return (
     <header>
       <Mark size={28} />
       <div className="header-actions">
-        {p.page === "settings" ? (
-          <button className="pill link" onClick={() => p.setPage("computers")}>
-            Done
+        {state.update && <UpdateButton u={state.update} />}
+        <div className="sharing-anchor">
+          <button className={`share-button ${state.sharing.state}`} aria-expanded={p.sharingOpen} onClick={() => p.setSharingOpen(!p.sharingOpen)}>
+            <span className={`dot ${state.sharing.state === "on" ? "on" : state.sharing.state === "starting" ? "pulse" : ""}`} />
+            {sharingLabel(state)}
           </button>
-        ) : (
-          <>
-            {state.update && <UpdateButton u={state.update} />}
-            <div className="sharing-anchor">
-              <button className={`share-button ${state.sharing.state}`} aria-expanded={p.sharingOpen} onClick={() => p.setSharingOpen(!p.sharingOpen)}>
-                <span className={`dot ${state.sharing.state === "on" ? "on" : state.sharing.state === "starting" ? "pulse" : ""}`} />
-                {sharingLabel(state)}
-              </button>
-              {p.sharingOpen && <SharingPopover state={state} onClose={() => p.setSharingOpen(false)} />}
-            </div>
-            <button className="icon-button" title="Connect by address" onClick={p.onAdd}>
-              <Plus size={19} />
-            </button>
-            <button className="icon-button" title="Settings" onClick={() => p.setPage("settings")}>
-              <Gear size={17} />
-            </button>
-          </>
-        )}
+          {p.sharingOpen && <SharingPopover state={state} setSharing={p.setSharing} onClose={() => p.setSharingOpen(false)} />}
+        </div>
+        <button className="icon-button" title="Connect by address" onClick={p.onAdd}>
+          <Plus size={19} />
+        </button>
+        <button className="icon-button" title="Settings" onClick={() => p.setPage("settings")}>
+          <Gear size={17} />
+        </button>
       </div>
     </header>
   );
@@ -183,31 +232,15 @@ function UpdateButton({ u }: { u: NonNullable<State["update"]> }) {
 
 // MARK: Sharing this computer
 
-/** Closes on a click outside `within` (the popover and the button that opens it), or Escape. */
-function useDismiss(within: string, onClose: () => void) {
-  const close = useRef(onClose);
-  close.current = onClose;
-  useEffect(() => {
-    const away = (e: MouseEvent) => !(e.target as Element).closest?.(within) && close.current();
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && close.current();
-    document.addEventListener("mousedown", away);
-    document.addEventListener("keydown", esc);
-    return () => {
-      document.removeEventListener("mousedown", away);
-      document.removeEventListener("keydown", esc);
-    };
-  }, [within]);
-}
-
-function SharingPopover({ state, onClose }: { state: State; onClose: () => void }) {
+function SharingPopover({ state, setSharing, onClose }: { state: State; setSharing: (on: boolean) => void; onClose: () => void }) {
   useDismiss(".sharing-anchor", onClose);
   const s = state.sharing;
   const on = s.state === "on" || s.state === "starting";
   return (
-    <div className="popover">
+    <div className="popover glass">
       <div className="popover-row">
         <span>Share this {noun(state)}</span>
-        <Toggle label={`Share this ${noun(state)}`} on={on} onChange={(v) => send({ cmd: "setSharing", on: v })} />
+        <Toggle label={`Share this ${noun(state)}`} on={on} onChange={setSharing} />
       </div>
       {s.state === "off" && <p>Your other computers can’t see or use it.{s.note ? ` ${s.note}` : ""}</p>}
       {s.state === "starting" && (
@@ -262,7 +295,7 @@ function PairingCode({ device, code }: { device: string; code: string }) {
       <div>
         <b>{device}</b> wants to connect. Type this on it:
       </div>
-      <div className="code">{digits.length === 6 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : code}</div>
+      <div className="pairing-code">{digits.length === 6 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : code}</div>
       <button className="button quiet" onClick={() => send({ cmd: "cancelPairing" })}>
         Don’t allow
       </button>
@@ -272,20 +305,30 @@ function PairingCode({ device, code }: { device: string; code: string }) {
 
 // MARK: Your computers
 
+/** The screenshot last shown of each computer: it's decoded already, so another place can start with it. */
+const lastShot = new Map<string, string>();
+
 /** A computer's screen. A new screenshot is decoded first, then swapped in, so it never flashes. */
 function Shot({ c, state }: { c: Computer; state: State }) {
   const wanted = c.online && c.previewVersion !== undefined ? previewUrl(state.platform, c.name, c.previewVersion) : null;
-  const [shown, setShown] = useState<string | null>(null);
+  const [shown, setShown] = useState<string | null>(() => (wanted && lastShot.get(c.name)) || null);
   useEffect(() => {
     if (!wanted) return setShown(null);
     let current = true;
     const img = new Image();
-    img.onload = () => current && setShown(wanted);
     img.src = wanted;
+    img.decode().then(
+      () => {
+        if (!current) return;
+        lastShot.set(c.name, wanted);
+        setShown(wanted);
+      },
+      () => {}, // no picture after all: keep what's there
+    );
     return () => {
       current = false;
     };
-  }, [wanted]);
+  }, [wanted, c.name]);
   if (shown) return <img src={shown} alt="" draggable={false} />;
   return (
     <div className="face">
@@ -294,8 +337,45 @@ function Shot({ c, state }: { c: Computer; state: State }) {
   );
 }
 
-function Backdrop({ c, state, dimmed }: { c?: Computer; state: State; dimmed: boolean }) {
-  return <div className={`backdrop ${dimmed ? "dimmed" : ""}`}>{c && <Shot key={c.name} c={c} state={state} />}</div>;
+/** The chosen computer's screen, filling the window. Picking another one slides its screen in from the side
+ *  it sits on in the strip, over the old one, which moves off a little slower. */
+function Backdrop({ c, computers, state }: { c?: Computer; computers: Computer[]; state: State }) {
+  const [layers, setLayers] = useState<{ id: number; name: string; from: number }[]>([]);
+  const top = layers.at(-1);
+  if (c && top?.name !== c.name) {
+    const at = (name?: string) => computers.findIndex((x) => x.name === name);
+    const from = at(top?.name) < 0 ? 0 : at(c.name) < at(top?.name) ? -1 : 1;
+    setLayers([...layers.slice(-2), { id: (top?.id ?? 0) + 1, name: c.name, from }]);
+  }
+  return (
+    <div className="backdrop">
+      {layers.map((l) => {
+        const shown = computers.find((x) => x.name === l.name);
+        const moving = l === top ? (l.from === 0 ? "" : "entering") : "leaving";
+        return (
+          <div
+            key={l.id}
+            className={`layer ${moving}`}
+            style={{ "--from": l === top ? l.from : (top?.from ?? 0) } as React.CSSProperties}
+            onAnimationEnd={(e) => e.target === e.currentTarget && l === top && setLayers((all) => all.filter((x) => x.id >= l.id))}
+          >
+            {shown && <Shot c={shown} state={state} />}
+          </div>
+        );
+      })}
+      <div className="soften top" aria-hidden>
+        <i />
+        <i />
+        <i />
+        <i />
+      </div>
+      <div className="soften bottom" aria-hidden>
+        <i />
+        <i />
+        <i />
+      </div>
+    </div>
+  );
 }
 
 function status(c: Computer, state: State): string {
@@ -337,14 +417,23 @@ function Current({ c, state }: { c: Computer; state: State }) {
             {menu && (
               <Menu onClose={() => setMenu(false)}>
                 {c.routes?.includes("tailscale") && c.routes.includes("home") && (
-                  <>
-                    <MenuItem label="Connect over the home network" checked={c.route === "home"} onClick={() => send({ cmd: "setRoute", name: c.name, route: "home" })} />
-                    <MenuItem label="Connect over Tailscale" checked={c.route === "tailscale"} onClick={() => send({ cmd: "setRoute", name: c.name, route: "tailscale" })} />
-                  </>
+                  <div className="menu-route">
+                    <span>Connect over</span>
+                    <Segmented<"home" | "tailscale">
+                      value={c.route ?? "tailscale"}
+                      options={[
+                        ["tailscale", "Tailscale"],
+                        ["home", "Home network"],
+                      ]}
+                      onChange={(route) => send({ cmd: "setRoute", name: c.name, route })}
+                    />
+                  </div>
                 )}
-                {c.canUpdate && c.updating === undefined && <MenuItem label="Update bb1 there" onClick={() => send({ cmd: "updateComputer", name: c.name })} />}
-                {c.canRename && <MenuItem label="Rename…" onClick={() => setRenaming(true)} />}
-                {c.canForget && <MenuItem label="Forget pairing" danger onClick={() => send({ cmd: "forgetComputer", name: c.name })} />}
+                {c.canUpdate && c.updating === undefined && (
+                  <MenuItem icon={<ArrowUpCircle size={16} />} label="Update bb1 there" onClick={() => send({ cmd: "updateComputer", name: c.name })} />
+                )}
+                {c.canRename && <MenuItem icon={<Pencil size={16} />} label="Rename" onClick={() => setRenaming(true)} />}
+                {c.canForget && <MenuItem icon={<Link2Off size={16} />} label="Forget pairing" onClick={() => send({ cmd: "forgetComputer", name: c.name })} />}
               </Menu>
             )}
           </div>
@@ -360,14 +449,11 @@ function Current({ c, state }: { c: Computer; state: State }) {
         </div>
       )}
       {renaming && (
-        <Prompt
-          title={`Rename ${c.name}`}
-          detail="The name you see for it on this computer."
-          initial={c.name}
-          ok="Rename"
-          onDone={(v) => {
+        <Rename
+          name={c.name}
+          onDone={(newName) => {
             setRenaming(false);
-            if (v !== null) send({ cmd: "renameComputer", name: c.name, newName: v });
+            if (newName !== null) send({ cmd: "renameComputer", name: c.name, newName });
           }}
         />
       )}
@@ -379,10 +465,14 @@ function Strip({ computers, current, state, choose }: { computers: Computer[]; c
   const selected = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     // In braces: newer engines return a promise from this, which React would take for a cleanup.
-    selected.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    selected.current?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
   }, [current.name]);
+  // One ring that slides to whichever is selected.
+  const [ring, setRing] = useState<number | null>(null);
+  useLayoutEffect(() => setRing(selected.current?.offsetLeft ?? null), [current.name, computers.length]);
   return (
     <div className="strip">
+      {ring !== null && <div className="ring" style={{ transform: `translateX(${ring}px)` }} />}
       {computers.map((c) => {
         const on = c === current;
         return (
@@ -419,349 +509,46 @@ function Empty({ state }: { state: State }) {
   );
 }
 
-// MARK: Connecting
-
-function CodeEntry({ host }: { host: string }) {
-  const [digits, setDigits] = useState("");
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => input.current?.focus(), []);
-  const submit = (code: string) => send({ cmd: "sendCode", code });
-  return (
-    <div className="modal-backdrop">
-      <div className="modal">
-        <h2>Pair with {host}</h2>
-        <p className="muted">It shows a 6-digit code. Type it here; after that it connects by itself.</p>
-        <div className="code-boxes" onClick={() => input.current?.focus()}>
-          {Array.from({ length: 6 }, (_, i) => (
-            <div key={i} className={`code-box ${i === digits.length ? "current" : ""}`}>
-              {digits[i] ?? ""}
-            </div>
-          ))}
-          <input
-            ref={input}
-            className="code-input"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            value={digits}
-            onChange={(e) => {
-              const d = e.target.value.replace(/\D/g, "").slice(0, 6);
-              setDigits(d);
-              if (d.length === 6) submit(d);
-            }}
-            onKeyDown={(e) => e.key === "Escape" && submit("")}
-          />
-        </div>
-        <div className="modal-actions">
-          <button className="pill secondary" onClick={() => submit("")}>
-            Cancel
-          </button>
-          <button className="pill primary" disabled={digits.length < 6} onClick={() => submit(digits)}>
-            Pair
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function Prompt({ title, detail, initial, ok, onDone }: { title: string; detail: string; initial: string; ok: string; onDone: (v: string | null) => void }) {
-  const [value, setValue] = useState(initial);
-  return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onDone(null)}>
-      <div className="modal">
-        <h2>{title}</h2>
-        <p className="muted">{detail}</p>
-        <input
-          className="text"
-          autoFocus
-          value={value}
-          onFocus={(e) => e.target.select()}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && value.trim()) onDone(value.trim());
-            if (e.key === "Escape") onDone(null);
-          }}
-        />
-        <div className="modal-actions">
-          <button className="pill secondary" onClick={() => onDone(null)}>
-            Cancel
-          </button>
-          <button className="pill primary" disabled={!value.trim()} onClick={() => onDone(value.trim())}>
-            {ok}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function Menu({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
   useDismiss(".menu-anchor", onClose);
-  return (
-    <div className="menu" onClick={onClose}>
-      {children}
-    </div>
-  );
+  return <div className="menu glass" onClick={(e) => (e.target as Element).closest(".menu-item") && onClose()}>{children}</div>;
 }
 
-function MenuItem({ label, onClick, checked, danger }: { label: string; onClick: () => void; checked?: boolean; danger?: boolean }) {
+function MenuItem({ icon, label, onClick }: { icon: React.ReactNode; label: string; onClick: () => void }) {
   return (
-    <button className={`menu-item ${danger ? "danger" : ""}`} onClick={onClick}>
-      <span className="menu-check">{checked ? "✓" : ""}</span>
+    <button className="menu-item" onClick={onClick}>
+      {icon}
       {label}
     </button>
   );
 }
 
+// MARK: Dialogs
+
+function Rename({ name, onDone }: { name: string; onDone: (newName: string | null) => void }) {
+  const [value, setValue] = useState(name);
+  return (
+    <Dialog title={`Rename ${name}`} detail="The name you see for it on this computer." ok="Rename" disabled={!value.trim()} onOk={() => onDone(value.trim())} onCancel={() => onDone(null)}>
+      <input className="text" autoFocus aria-label="Name" value={value} onFocus={(e) => e.target.select()} onChange={(e) => setValue(e.target.value)} />
+    </Dialog>
+  );
+}
+
 function AddByAddress({ onClose }: { onClose: () => void }) {
   const [address, setAddress] = useState("");
-  const go = () => {
-    if (address.trim()) {
-      send({ cmd: "connect", address: address.trim(), label: "" });
-      onClose();
-    }
-  };
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal">
-        <h2>Connect by address</h2>
-        <p className="muted">A Tailscale IP or name (100.80.66.124, my-mac), or a home-network address (192.168.1.20, my-mac.local).</p>
-        <input
-          className="text"
-          autoFocus
-          placeholder="Address"
-          value={address}
-          onChange={(e) => setAddress(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") go();
-            if (e.key === "Escape") onClose();
-          }}
-        />
-        <div className="modal-actions">
-          <button className="pill secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button className="pill primary" disabled={!address.trim()} onClick={go}>
-            Connect
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// MARK: Settings
-
-function SettingsPage({ state }: { state: State }) {
-  const s = state.settings;
-  const set = (settings: Partial<State["settings"]>) => send({ cmd: "setSettings", settings });
-  const sharing = state.sharing.state === "on" || state.sharing.state === "starting";
-  const superName = state.platform === "windows" ? "Windows key" : "Super";
-  const shareDetail = sharing
-    ? state.platform === "linux"
-      ? "On while bb1 is open"
-      : state.app?.openAtLogin
-        ? "On, and starts at login"
-        : "On"
-    : state.sharing.state === "failed"
-      ? state.sharing.error
-      : "Off";
-  return (
-    <aside className="settings">
-      <h1>Settings</h1>
-      <Section title={`This ${noun(state)}`} detail={state.sharing.note}>
-        <Row title={`Share this ${noun(state)}`} detail={shareDetail}>
-          <Toggle label={`Share this ${noun(state)}`} on={sharing} onChange={(on) => send({ cmd: "setSharing", on })} />
-        </Row>
-        {state.permissions && !state.permissions.screenRecording && (
-          <Row title="Screen Recording" detail="Needed so your other computers can see this screen">
-            <button className="pill primary small" onClick={() => send({ cmd: "fixPermission", which: "screenRecording" })}>
-              Allow…
-            </button>
-          </Row>
-        )}
-        {state.permissions && !state.permissions.accessibility && (
-          <Row title="Accessibility" detail="Needed so your other computers can control this one">
-            <button className="pill primary small" onClick={() => send({ cmd: "fixPermission", which: "accessibility" })}>
-              Allow…
-            </button>
-          </Row>
-        )}
-        {state.controllerDriver && <ControllerRow d={state.controllerDriver} />}
-        {state.sharing.addresses && <Row title="Addresses" detail={state.sharing.addresses} />}
-      </Section>
-      {state.mutedApps && (
-        <Section title="Share sound from" detail="A browser is one app: all its tabs, or none.">
-          {state.mutedApps.length === 0 && <Row title="No apps to leave out here" />}
-          {state.mutedApps.map((a) => (
-            <Row key={a.id} title={a.name}>
-              <Toggle label={a.name} on={!a.muted} onChange={(on) => send({ cmd: "setMuted", id: a.id, muted: !on })} />
-            </Row>
-          ))}
-        </Section>
-      )}
-      <Section title="Who can connect">
-        <Row title="My Tailscale computers" detail="They get in without a code">
-          <Toggle label="My Tailscale computers" on={s.allowTailscale} onChange={(on) => set({ allowTailscale: on })} />
-        </Row>
-        <Row title="New computers" detail="With a 6-digit code shown here">
-          <Toggle label="New computers" on={s.allowPairing} onChange={(on) => set({ allowPairing: on })} />
-        </Row>
-        {state.pairedCount !== undefined && (
-          <Row title="Paired computers" detail={state.pairedCount === 0 ? "None yet" : `${state.pairedCount} get in without a code`}>
-            {state.pairedCount > 0 && (
-              <button className="pill secondary small" onClick={() => send({ cmd: "forgetPaired" })}>
-                Forget all
-              </button>
-            )}
-          </Row>
-        )}
-      </Section>
-      {state.platform !== "mac" && (
-        <Section title="When I connect" detail="Applies from the next connection.">
-          <Row title="Play its sound here">
-            <Toggle label="Play its sound here" on={s.sound} onChange={(on) => set({ sound: on })} />
-          </Row>
-          <Row title="Share the clipboard" detail="Except copies from password managers">
-            <Toggle label="Share the clipboard" on={s.clipboard} onChange={(on) => set({ clipboard: on })} />
-          </Row>
-          <Row title="Mac's ⌘ key" detail={layoutDetail(s.modifierLayout, superName)}>
-            <Segmented<ModifierLayout>
-              value={s.modifierLayout}
-              options={[
-                ["standard", superName],
-                ["mac", "Alt"],
-                ["ctrl", "Ctrl"],
-              ]}
-              onChange={(v) => set({ modifierLayout: v })}
-            />
-          </Row>
-          <Row title="Full screen" detail="Ctrl+Alt+Enter" />
-          <Row title="Switch screens" detail="Ctrl+Alt+← or →" />
-        </Section>
-      )}
-      {state.app && (
-        <Section title="App">
-          <Row title="Open at login">
-            <Toggle label="Open at login" on={state.app.openAtLogin} onChange={(on) => send({ cmd: "setApp", app: { openAtLogin: on } })} />
-          </Row>
-          <Row title="Keep running when closed" detail="In the menu bar">
-            <Toggle label="Keep running when closed" on={state.app.keepRunning} onChange={(on) => send({ cmd: "setApp", app: { keepRunning: on } })} />
-          </Row>
-          <Row title="Dock icon">
-            <Segmented<"always" | "open" | "never">
-              value={state.app.dock}
-              options={[
-                ["always", "Always"],
-                ["open", "While open"],
-                ["never", "Never"],
-              ]}
-              onChange={(v) => send({ cmd: "setApp", app: { dock: v } })}
-            />
-          </Row>
-        </Section>
-      )}
-      <Section title="Updates" detail={state.platform === "linux" ? "On Linux, bb1 is built from source for now." : undefined}>
-        <Row title="bb1" detail={state.updateStatus ? `${state.build} · ${state.updateStatus.text}` : state.build}>
-          {state.updateStatus?.canCheck && (
-            <button className="pill secondary small" onClick={() => send({ cmd: "checkUpdates" })}>
-              Check now
-            </button>
-          )}
-        </Row>
-        {state.platform !== "linux" && (
-          <Row title="Channel" detail={s.nightly ? "Every nightly, as soon as it's out" : "Releases only"}>
-            <Segmented<"stable" | "nightly">
-              value={s.nightly ? "nightly" : "stable"}
-              options={[
-                ["stable", "Stable"],
-                ["nightly", "Nightly"],
-              ]}
-              onChange={(v) => set({ nightly: v === "nightly" })}
-            />
-          </Row>
-        )}
-      </Section>
-      <Section title="Help">
-        <Row title="Logs" detail={state.logDir}>
-          <button className="pill secondary small" onClick={() => send({ cmd: "openLogs" })}>
-            Open folder
-          </button>
-        </Row>
-      </Section>
-    </aside>
-  );
-}
-
-function ControllerRow({ d }: { d: NonNullable<State["controllerDriver"]> }) {
-  const detail = d.state === "failed" ? `Couldn't install the controller driver: ${d.error ?? ""}` : "Friends' controllers become Xbox controllers here (needs the ViGEmBus driver)";
-  return (
-    <Row title="Game controllers" detail={detail}>
-      {d.state === "ready" && <span className="muted small-text">Ready</span>}
-      {(d.state === "downloading" || d.state === "installing") && <span className="muted small-text">{d.state === "downloading" ? "Downloading…" : "Installing…"}</span>}
-      {(d.state === "missing" || d.state === "failed") && (
-        <button className="pill primary small" onClick={() => send({ cmd: "installControllerDriver" })}>
-          {d.state === "missing" ? "Install driver" : "Try again"}
-        </button>
-      )}
-    </Row>
-  );
-}
-
-function layoutDetail(l: ModifierLayout, superName: string) {
-  if (l === "mac") return "Alt is ⌘ and the key next to it ⌥, where they sit on a Mac keyboard";
-  if (l === "ctrl") return `Ctrl is ⌘, so Ctrl+C copies; ${superName} is ⌃`;
-  return `${superName} is ⌘, Alt is ⌥, Ctrl is ⌃`;
-}
-
-function Section({ title, detail, children }: { title: string; detail?: string; children: React.ReactNode }) {
-  return (
-    <section>
-      <h2>{title}</h2>
-      {detail && <p className="muted">{detail}</p>}
-      <div className="group">{children}</div>
-    </section>
-  );
-}
-
-function Row({ title, detail, children }: { title: string; detail?: string; children?: React.ReactNode }) {
-  return (
-    <div className="row">
-      <div className="row-text">
-        <div className="row-title">{title}</div>
-        {detail && <div className="row-detail">{detail}</div>}
-      </div>
-      {children && <div className="row-control">{children}</div>}
-    </div>
-  );
-}
-
-// MARK: Controls
-
-function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange: (on: boolean) => void }) {
-  return <button role="switch" aria-label={label} aria-checked={on} className={`toggle ${on ? "on" : ""}`} onClick={() => onChange(!on)} />;
-}
-
-function Segmented<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
-  return (
-    <div className="segmented">
-      {options.map(([v, label]) => (
-        <button key={v} className={v === value ? "on" : ""} onClick={() => onChange(v)}>
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-/** bb1's mark (as in its icon): a screen with two eyes looking to the right, cut out of it. Asleep: eyes closed. */
-function Mark({ size = 20, asleep }: { size?: number; asleep?: boolean }) {
-  const screen = "M19 0h46a19 19 0 0 1 19 19v28a19 19 0 0 1-19 19H19A19 19 0 0 1 0 47V19A19 19 0 0 1 19 0Z";
-  const open = "M38.5 17a5.5 5.5 0 0 0-5.5 5.5v14a5.5 5.5 0 0 0 11 0v-14a5.5 5.5 0 0 0-5.5-5.5ZM62.5 17a5.5 5.5 0 0 0-5.5 5.5v14a5.5 5.5 0 0 0 11 0v-14a5.5 5.5 0 0 0-5.5-5.5Z";
-  return (
-    <svg className="mark" width={size} height={(size * 66) / 84} viewBox="0 0 84 66" fill="currentColor" aria-hidden>
-      <path fillRule="evenodd" d={asleep ? screen : screen + open} />
-      {asleep && <path d="M29 31q7.5 8 15 0M55 31q7.5 8 15 0" fill="none" stroke="var(--bg)" strokeWidth="6" strokeLinecap="round" />}
-    </svg>
+    <Dialog
+      title="Connect by address"
+      detail="A Tailscale IP or name (100.80.66.124, my-mac), or a home-network address (192.168.1.20, my-mac.local)."
+      ok="Connect"
+      disabled={!address.trim()}
+      onCancel={onClose}
+      onOk={() => {
+        send({ cmd: "connect", address: address.trim(), label: "" });
+        onClose();
+      }}
+    >
+      <input className="text" autoFocus aria-label="Address" placeholder="Address" value={address} onChange={(e) => setAddress(e.target.value)} />
+    </Dialog>
   );
 }

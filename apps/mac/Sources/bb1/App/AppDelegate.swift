@@ -130,8 +130,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
         role.keepRunning = { [weak self] in self?.settings.keepRunning ?? true }
         role.showDashboard = { [weak self] message in self?.dashboard.show(.computers, message: message) }
         role.hideDashboard = { [weak self] in self?.dashboard.hide() }
+        role.dashboardShowsConnecting = { [weak self] in self?.dashboard.showsConnecting ?? false }
         clientRole = role
-        dashboard.onClosed = { [weak self] in self?.clientRole.windowsClosed() }
+        dashboard.onClosed = { [weak self] in
+            self?.clientRole.cancelConnecting() // closed while it was connecting: never mind, then
+            self?.clientRole.windowsClosed()
+        }
 
         if hosting { startHost() }
         Updater.shared.windowOpen = { [weak self] in self?.dashboard.window.isVisible ?? false }
@@ -167,9 +171,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
 
     func connect(_ target: ClientTarget) { clientRole.connect(target) }
 
+    var connecting: ConnectingStream? { clientRole?.connecting }
+
+    func showConnectingWindow() { clientRole?.showConnectingWindow() }
+
+    func cancelConnecting() { clientRole.cancelConnecting() }
+
+    func answerCode(_ code: String?) { clientRole.answerCode(code) }
+
     func refreshDock() { updateDock() }
 
-    func setHosting(_ on: Bool) {
+    func setHosting(_ on: Bool, confirmed: Bool) {
         if on == isHosting { return }
         if on {
             updateSettings { $0.hosting = true }
@@ -178,7 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
             Log.setup("host")
             startHost()
         } else {
-            if hostRole?.hasClient == true {
+            if !confirmed, hostRole?.hasClient == true {
                 let alert = NSAlert()
                 alert.messageText = "Stop sharing this Mac?"
                 alert.informativeText = "Another Mac is connected right now. It will be disconnected, and this Mac can't be reached until you share it again."

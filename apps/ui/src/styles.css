@@ -14,6 +14,9 @@
   --online: #2ed987;
   --warn: #ff9f5a;
   --radius: 16px;
+  --glass: rgba(26, 27, 31, 0.74);
+  /* Quick to start, long to settle: how everything moves. */
+  --settle: cubic-bezier(0.2, 0.85, 0.2, 1);
   color-scheme: dark;
   font-family: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
   font-feature-settings: "cv11", "ss01";
@@ -35,6 +38,7 @@ body,
   background: var(--bg);
   overflow: hidden;
   user-select: none;
+  -webkit-user-select: none;
   cursor: default;
 }
 
@@ -63,38 +67,135 @@ h2 {
   flex-direction: column;
 }
 
+/* MARK: Glass: everything that floats over the screens (menus, dialogs, settings) */
+
+.glass {
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(36px) saturate(1.5);
+  backdrop-filter: blur(36px) saturate(1.5);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
 /* MARK: One computer at a time: its screen fills the window */
 
-.backdrop {
+.backdrop,
+.layer,
+.veil {
   position: absolute;
   inset: 0;
   overflow: hidden;
 }
 
-.backdrop img {
+.layer {
+  overflow: visible;
+  background: var(--bg);
+}
+
+.layer img,
+.veil img,
+.opening img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   object-position: center top;
   display: block;
-  animation: fade 0.18s ease-out;
 }
 
-.backdrop::after {
-  content: "";
+.layer.entering {
+  animation: enter 0.72s var(--settle) backwards;
+}
+
+.layer.leaving {
+  animation: leave 0.72s var(--settle) forwards;
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateX(calc(var(--from) * 7%)) scale(1.14);
+  }
+  55% {
+    opacity: 1;
+  }
+}
+
+@keyframes leave {
+  to {
+    transform: translateX(calc(var(--from) * -4%)) scale(1.08);
+  }
+}
+
+/* The text at the top and bottom sits on a blur that builds up towards the edge, instead of on a bar. */
+.soften {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+.soften.top {
+  top: 0;
+  height: 128px;
+  --towards: to top;
+  background: linear-gradient(180deg, rgba(9, 9, 10, 0.62), rgba(9, 9, 10, 0.3) 55px, rgba(9, 9, 10, 0));
+}
+
+.soften.bottom {
+  bottom: 0;
+  height: 340px;
+  --towards: to bottom;
+  background: linear-gradient(0deg, rgba(9, 9, 10, 0.94), rgba(9, 9, 10, 0.72) 130px, rgba(9, 9, 10, 0));
+}
+
+.soften i {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(9, 9, 10, 0.72), rgba(9, 9, 10, 0) 130px),
-    linear-gradient(0deg, var(--bg) 40px, rgba(9, 9, 10, 0.88) 130px, rgba(9, 9, 10, 0) 340px);
+  -webkit-backdrop-filter: blur(var(--blur));
+  backdrop-filter: blur(var(--blur));
+  -webkit-mask-image: linear-gradient(var(--towards), transparent var(--start), #000 calc(var(--start) + 30%));
+  mask-image: linear-gradient(var(--towards), transparent var(--start), #000 calc(var(--start) + 30%));
 }
 
-.backdrop.dimmed img {
-  filter: blur(26px) brightness(0.4);
-  transform: scale(1.12);
+.soften i:nth-child(1) {
+  --blur: 2px;
+  --start: 0%;
 }
 
-.backdrop.dimmed .face {
+.soften i:nth-child(2) {
+  --blur: 6px;
+  --start: 22%;
+}
+
+.soften i:nth-child(3) {
+  --blur: 14px;
+  --start: 42%;
+}
+
+.soften i:nth-child(4) {
+  --blur: 28px;
+  --start: 60%;
+}
+
+/* While connecting or pairing: the same screen, out of focus. A layer of its own, so only its opacity moves. */
+.veil {
+  z-index: 3;
+  background: var(--bg);
+  animation: fade 0.32s ease-out backwards;
+}
+
+.veil.out {
   opacity: 0;
+  transition: opacity 0.32s ease-in;
+}
+
+.veil img {
+  filter: blur(34px) brightness(0.36) saturate(1.2);
+  transform: scale(1.14);
+}
+
+.veil .face {
+  display: none;
 }
 
 .face {
@@ -105,15 +206,17 @@ h2 {
   color: #33353b;
 }
 
-.backdrop .face {
+.layer .face {
   background: none;
   padding-bottom: 110px;
 }
 
-.backdrop .face .mark {
+.layer .face .mark {
   width: 150px;
   height: auto;
 }
+
+/* MARK: The top of the window: no bar, just what's in it */
 
 header {
   position: relative;
@@ -121,7 +224,120 @@ header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 16px 0 24px;
+  /* Level with the Mac's window buttons, and clear of them or the page's own. */
+  padding: calc(var(--middle) - 18px) calc(16px + var(--right-room)) 0 calc(24px + var(--left-room));
+}
+
+.busy header {
+  z-index: 4;
+}
+
+.header-actions,
+.stage,
+.soften {
+  transition: opacity 0.3s;
+}
+
+.busy .soften {
+  opacity: 0;
+}
+
+.busy .header-actions,
+.busy .stage {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.window-buttons {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  right: 0;
+  display: flex;
+}
+
+.window-buttons button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 34px;
+  border: none;
+  background: none;
+  color: rgba(255, 255, 255, 0.72);
+  cursor: default;
+}
+
+.window-buttons button:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.window-buttons .close:hover {
+  background: #c42b1c;
+}
+
+.window-buttons .restore {
+  transform: scaleX(-1);
+}
+
+.window-edge {
+  position: absolute;
+  z-index: 21;
+}
+
+.window-edge.top,
+.window-edge.bottom {
+  left: 0;
+  right: 0;
+  height: 5px;
+  cursor: ns-resize;
+}
+
+.window-edge.left,
+.window-edge.right {
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  cursor: ew-resize;
+}
+
+.window-edge.topLeft,
+.window-edge.topRight,
+.window-edge.bottomLeft,
+.window-edge.bottomRight {
+  z-index: 22;
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+}
+
+.window-edge.topRight,
+.window-edge.bottomLeft {
+  cursor: nesw-resize;
+}
+
+.window-edge.top,
+.window-edge.topLeft,
+.window-edge.topRight {
+  top: 0;
+}
+
+.window-edge.bottom,
+.window-edge.bottomLeft,
+.window-edge.bottomRight {
+  bottom: 0;
+}
+
+.window-edge.left,
+.window-edge.topLeft,
+.window-edge.bottomLeft {
+  left: 0;
+}
+
+.window-edge.right,
+.window-edge.topRight,
+.window-edge.bottomRight {
+  right: 0;
 }
 
 .header-actions {
@@ -165,10 +381,9 @@ header {
   right: 0;
   width: 310px;
   padding: 6px 16px 8px;
-  border-radius: 13px;
-  background: var(--raised);
-  border: 1px solid var(--line-strong);
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  border-radius: 16px;
+  transform-origin: top right;
+  animation: pop 0.2s var(--settle) backwards;
 }
 
 .popover p {
@@ -234,8 +449,31 @@ header {
 }
 
 .current {
-  min-width: 0;
-  flex: 0 1 auto;
+  /* Its name and buttons come first; the strip scrolls in what's left. */
+  flex: 0 0 auto;
+  max-width: 55%;
+}
+
+/* A new computer's name comes up as its screen slides in. */
+.current > * {
+  animation: rise 0.5s var(--settle) backwards;
+}
+
+.current > .status {
+  animation-delay: 0.05s;
+}
+
+.current > .actions {
+  animation-delay: 0.1s;
+  position: relative;
+  z-index: 1;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
 }
 
 .current h1 {
@@ -279,17 +517,25 @@ header {
 }
 
 .button.quiet {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.13);
   color: var(--text);
 }
 
-.button.quiet:hover {
+.button.quiet:hover,
+.button.quiet[aria-expanded="true"] {
   background: rgba(255, 255, 255, 0.22);
 }
 
 .button.more {
   width: 38px;
   padding: 0;
+}
+
+.button.small {
+  height: 32px;
+  padding: 0 14px;
+  font-size: 13px;
+  border-radius: 9px;
 }
 
 .button:disabled {
@@ -328,6 +574,22 @@ header {
   scrollbar-width: none;
 }
 
+.strip {
+  position: relative;
+}
+
+.ring {
+  position: absolute;
+  top: 5px;
+  left: 0;
+  width: 116px;
+  height: 73px;
+  border-radius: 9px;
+  box-shadow: 0 0 0 2px rgba(9, 9, 10, 0.85), 0 0 0 4px #fff;
+  pointer-events: none;
+  transition: transform 0.5s var(--settle);
+}
+
 .strip::-webkit-scrollbar {
   display: none;
 }
@@ -346,8 +608,8 @@ header {
   height: 73px;
   border-radius: 9px;
   overflow: hidden;
-  opacity: 0.7;
-  transition: opacity 0.12s;
+  opacity: 0.62;
+  transition: opacity 0.3s;
 }
 
 .thumb-screen img {
@@ -365,10 +627,6 @@ header {
 .thumb:hover .thumb-screen,
 .thumb.selected .thumb-screen {
   opacity: 1;
-}
-
-.thumb.selected .thumb-screen {
-  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px #fff;
 }
 
 .thumb-name {
@@ -390,11 +648,21 @@ header {
   color: var(--text);
 }
 
-.pairing,
+.pairing {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  animation: rise 0.5s var(--settle) backwards;
+}
+
 .empty {
   position: relative;
   z-index: 2;
   flex: 1;
+}
+
+.pairing,
+.empty {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -407,7 +675,7 @@ header {
   font-size: 17px;
 }
 
-.code {
+.pairing-code {
   margin: 14px 0 26px;
   font-size: clamp(52px, 11vw, 96px);
   font-weight: 720;
@@ -440,57 +708,6 @@ header {
 }
 
 /* MARK: Buttons */
-
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border-radius: 99px;
-  padding: 7px 16px;
-  font-size: 13px;
-  font-weight: 600;
-  border: 1px solid transparent;
-  white-space: nowrap;
-  transition: background 0.12s, opacity 0.12s, border-color 0.12s;
-}
-
-.pill.small {
-  padding: 5px 12px;
-  font-size: 12.5px;
-}
-
-.pill.primary {
-  background: #fff;
-  color: #0b0b0c;
-}
-
-.pill.primary:hover {
-  background: #e4e6ea;
-}
-
-.pill.secondary {
-  background: transparent;
-  border-color: var(--line-strong);
-}
-
-.pill.secondary:hover {
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.pill.link {
-  height: 32px;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.14);
-}
-
-.pill.link:hover {
-  background: rgba(255, 255, 255, 0.22);
-}
-
-.pill:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
 
 .icon-button {
   display: grid;
@@ -591,82 +808,266 @@ header {
   }
 }
 
-/* MARK: Connecting */
+/* MARK: Connecting: bb1's face looks for the other computer, and that computer's screen opens out of it */
 
-.toast {
-  position: fixed;
-  left: 50%;
-  top: 62px;
-  z-index: 3;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 10px 10px 18px;
-  border-radius: 12px;
-  background: var(--raised);
-  border: 1px solid var(--line-strong);
-  color: var(--warn);
-  font-size: 13px;
-  max-width: calc(100% - 40px);
-}
-
-.modal-backdrop {
-  position: fixed;
+.connecting {
+  position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.55);
-  z-index: 10;
-  display: grid;
-  place-items: center;
-  animation: fade 0.12s ease-out;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 40px 24px 24px;
 }
 
-@keyframes fade {
+.connecting-face {
+  width: 132px;
+  height: 104px;
+  flex-shrink: 0;
+  animation: arrive 0.6s cubic-bezier(0.3, 1.5, 0.5, 1) backwards;
+}
+
+@keyframes arrive {
   from {
     opacity: 0;
+    transform: translateY(18px) scale(0.7);
   }
 }
 
-.modal {
-  width: min(420px, calc(100% - 40px));
-  background: var(--card);
-  border: 1px solid var(--line-strong);
-  border-radius: 18px;
-  padding: 22px;
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
+.connecting-words {
+  margin-top: 54px;
+  animation: rise 0.5s var(--settle) 0.08s backwards;
 }
 
-.modal h2 {
-  font-size: 17px;
+.connecting-words h1 {
+  font-size: 24px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
 }
 
-.modal p {
-  font-size: 13px;
+.connecting-words p {
+  margin: 8px auto 0;
+  min-height: 21px;
+  max-width: 46ch;
   line-height: 1.5;
-  margin: 8px 0 18px;
+  color: rgba(255, 255, 255, 0.62);
+  text-wrap: balance;
 }
 
-.modal-actions {
+.connecting-actions {
   display: flex;
-  justify-content: flex-end;
+  justify-content: center;
   gap: 8px;
-  margin-top: 20px;
+  margin-top: 24px;
 }
 
-.text {
+.mascot {
+  display: block;
   width: 100%;
-  font: inherit;
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  padding: 10px 12px;
-  outline: none;
-  user-select: text;
+  height: 100%;
+  overflow: visible;
 }
 
-.text:focus {
-  border-color: rgba(255, 255, 255, 0.35);
+.mascot * {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.mascot-blink rect {
+  fill: #0b0b0c;
+}
+
+.mascot-happy,
+.mascot-asleep {
+  fill: none;
+  stroke: #0b0b0c;
+  stroke-width: 6;
+  stroke-linecap: round;
+  opacity: 0;
+}
+
+.ripple {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.2;
+  vector-effect: non-scaling-stroke;
+  animation: ripple 2.4s cubic-bezier(0.2, 0.6, 0.4, 1) infinite backwards;
+}
+
+@keyframes ripple {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  12% {
+    opacity: 0.42;
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+
+/* One look around, 4.8 s: right (as in the logo), left, up, and back, leaning into it. */
+.mascot.looking .mascot-body {
+  animation: lean 4.8s cubic-bezier(0.5, 0, 0.2, 1) infinite;
+}
+
+.mascot.looking .mascot-eyes {
+  animation: look 4.8s cubic-bezier(0.6, 0, 0.1, 1) infinite;
+}
+
+.mascot.looking .mascot-blink,
+.mascot.code .mascot-blink {
+  animation: blink 4.8s linear infinite;
+}
+
+@keyframes look {
+  0%,
+  22% {
+    transform: translate(0, 0);
+  }
+  30%,
+  52% {
+    transform: translate(-17px, 0);
+  }
+  60%,
+  78% {
+    transform: translate(-8.5px, -6px);
+  }
+  88%,
+  100% {
+    transform: translate(0, 0);
+  }
+}
+
+@keyframes lean {
+  0%,
+  22% {
+    transform: rotate(2.5deg);
+  }
+  30%,
+  52% {
+    transform: rotate(-3deg);
+  }
+  60%,
+  78% {
+    transform: translateY(-5px);
+  }
+  88%,
+  100% {
+    transform: rotate(2.5deg);
+  }
+}
+
+/* Mostly while the eyes move, as real ones do; twice in a row at the end. */
+@keyframes blink {
+  0%,
+  24%,
+  28%,
+  54%,
+  58%,
+  82%,
+  85%,
+  88%,
+  91%,
+  100% {
+    transform: scaleY(1);
+  }
+  26%,
+  56%,
+  83.5%,
+  89.5% {
+    transform: scaleY(0.08);
+  }
+}
+
+.mascot-eyes {
+  transition: transform 0.25s var(--settle);
+}
+
+.mascot.failed .mascot-blink,
+.mascot.found .mascot-blink {
+  opacity: 0;
+}
+
+.mascot.failed .mascot-asleep,
+.mascot.found .mascot-happy {
+  opacity: 1;
+}
+
+.mascot.failed .mascot-body {
+  animation: nod-off 0.9s cubic-bezier(0.3, 1.3, 0.5, 1) both;
+}
+
+@keyframes nod-off {
+  from {
+    transform: translateY(-4px);
+  }
+  to {
+    transform: translateY(5px) rotate(-5deg);
+  }
+}
+
+.mascot.found .mascot-body {
+  animation: hop 0.34s ease-out both;
+}
+
+@keyframes hop {
+  30% {
+    transform: scale(1.08, 0.9);
+  }
+  65% {
+    transform: translateY(-9px) scale(0.97, 1.05);
+  }
+}
+
+.connecting.found .connecting-words {
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.connecting.found .connecting-face {
+  z-index: 1;
+  animation: dissolve 0.3s ease-in 0.3s both;
+}
+
+@keyframes dissolve {
+  to {
+    opacity: 0;
+    transform: scale(1.35);
+  }
+}
+
+.opening {
+  position: absolute;
+  inset: 0;
+  background: #000;
+  animation: opening 0.46s cubic-bezier(0.65, 0, 0.15, 1) 0.3s both;
+}
+
+.opening .face {
+  background: none;
+}
+
+.opening .face .mark {
+  display: none;
+}
+
+@keyframes opening {
+  /* Hidden until it grows: the face hops first, and shouldn't show what's behind it. */
+  from {
+    opacity: 0;
+    clip-path: inset(var(--top) var(--right) var(--bottom) var(--left) round var(--round));
+  }
+  15% {
+    opacity: 1;
+  }
+  to {
+    clip-path: inset(0 0 0 0 round 0);
+  }
 }
 
 .code-boxes {
@@ -674,22 +1075,29 @@ header {
   display: flex;
   gap: 8px;
   justify-content: center;
+  margin-top: 22px;
+  transition: opacity 0.2s;
+}
+
+.code-boxes.sent {
+  opacity: 0.5;
 }
 
 .code-box {
-  width: 48px;
-  height: 58px;
-  border-radius: 11px;
-  border: 1px solid var(--line-strong);
-  background: rgba(255, 255, 255, 0.04);
+  width: 46px;
+  height: 56px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.07);
   display: grid;
   place-items: center;
-  font-size: 26px;
+  font-size: 25px;
   font-weight: 650;
+  transition: border-color 0.12s;
 }
 
 .code-box.current {
-  border-color: rgba(255, 255, 255, 0.55);
+  border-color: rgba(255, 255, 255, 0.6);
 }
 
 .code-input {
@@ -699,55 +1107,170 @@ header {
   font-size: 16px;
 }
 
-/* MARK: Settings: a sheet over the right of the window */
-
-.settings {
-  position: absolute;
-  z-index: 3;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: min(400px, 100%);
-  overflow-y: auto;
-  padding: 0 24px 28px;
-  background: #111214;
-  border-left: 1px solid var(--line);
-  animation: slide 0.16s ease-out;
+.toast {
+  position: fixed;
+  left: 50%;
+  top: 62px;
+  z-index: 5;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 10px 10px 18px;
+  border-radius: 14px;
+  color: var(--warn);
+  font-size: 13px;
+  max-width: calc(100% - 40px);
 }
 
-@keyframes slide {
+/* MARK: Dialogs */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.42);
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  animation: fade 0.16s ease-out backwards;
+}
+
+.modal-backdrop > .glass {
+  outline: none;
+  animation: pop 0.26s var(--settle) backwards;
+}
+
+.modal-backdrop.leaving {
+  opacity: 0;
+  transition: opacity 0.16s;
+  pointer-events: none;
+}
+
+@keyframes fade {
   from {
-    transform: translateX(24px);
     opacity: 0;
   }
 }
 
-.settings::-webkit-scrollbar {
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+.dialog {
+  width: min(400px, calc(100% - 40px));
+  border-radius: 20px;
+  padding: 24px;
+}
+
+.dialog h2 {
+  font-size: 17px;
+}
+
+.dialog p {
+  font-size: 13.5px;
+  line-height: 1.5;
+  margin: 7px 0 0;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 22px;
+}
+
+.text {
+  width: 100%;
+  margin-top: 18px;
+  font: inherit;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 11px;
+  padding: 11px 13px;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.text:focus {
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+/* MARK: Settings: a panel in the middle, its pages on the left */
+
+.settings {
+  position: relative;
+  display: grid;
+  grid-template-columns: 172px 1fr;
+  width: min(680px, calc(100% - 48px));
+  height: min(520px, calc(100% - 96px));
+  border-radius: 22px;
+  overflow: hidden;
+}
+
+.settings nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 20px 12px;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.settings nav h1 {
+  padding: 0 12px;
+  margin-bottom: 14px;
+  font-size: 17px;
+}
+
+.settings nav button {
+  height: 36px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 10px;
+  background: none;
+  text-align: left;
+  font-weight: 520;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.settings nav button:hover {
+  color: var(--text);
+}
+
+.settings nav button.on {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+}
+
+.settings-page {
+  overflow-y: auto;
+  padding: 24px 28px;
+  animation: fade 0.16s ease-out backwards;
+}
+
+.settings-page::-webkit-scrollbar {
   width: 10px;
 }
 
-.settings::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+.settings-page::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  background-clip: padding-box;
   border-radius: 10px;
-  border: 3px solid #111214;
+  border: 3px solid transparent;
 }
 
-.settings h1 {
-  /* Stays put, so rows don't scroll under the header's Done button. */
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  margin: 0 -24px;
-  padding: 20px 24px 14px;
-  background: #111214;
-  font-size: 18px;
+.settings-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
 }
 
-.settings h1 + section {
-  margin-top: 8px;
-}
-
-.settings section {
+.settings section + section {
   margin-top: 26px;
 }
 
@@ -798,6 +1321,9 @@ header {
 }
 
 @media (max-width: 680px) {
+  .current {
+    max-width: none;
+  }
   .stage {
     flex-direction: column-reverse;
     align-items: stretch;
@@ -805,10 +1331,10 @@ header {
     gap: 22px;
     padding: 0 22px 22px;
   }
-  .backdrop .face {
+  .layer .face {
     padding-bottom: 200px;
   }
-  .backdrop .face .mark {
+  .layer .face .mark {
     width: 84px;
   }
   .thumb {
@@ -818,9 +1344,28 @@ header {
   .thumb-screen {
     height: 66px;
   }
-  .backdrop::after {
-    background: linear-gradient(180deg, rgba(9, 9, 10, 0.72), rgba(9, 9, 10, 0) 130px),
-      linear-gradient(0deg, var(--bg) 130px, rgba(9, 9, 10, 0.88) 230px, rgba(9, 9, 10, 0) 440px);
+  .ring {
+    width: 106px;
+    height: 66px;
+  }
+  .soften.bottom {
+    height: 440px;
+    background: linear-gradient(0deg, rgba(9, 9, 10, 0.96) 60px, rgba(9, 9, 10, 0.8) 230px, rgba(9, 9, 10, 0));
+  }
+  .settings {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+  .settings nav {
+    flex-flow: row wrap;
+    padding: 14px 12px 10px;
+  }
+  .settings nav h1 {
+    width: 100%;
+    margin-bottom: 8px;
+  }
+  .settings-page {
+    padding: 18px 24px;
   }
 }
 
@@ -835,6 +1380,8 @@ header {
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
     transition: none !important;
   }
 }
@@ -883,42 +1430,59 @@ header {
 
 .menu {
   position: absolute;
-  bottom: 46px;
+  bottom: 48px;
   left: 0;
-  min-width: 250px;
-  padding: 5px;
-  border-radius: 12px;
-  background: var(--raised);
-  border: 1px solid var(--line-strong);
-  box-shadow: 0 16px 50px rgba(0, 0, 0, 0.55);
+  min-width: 260px;
+  padding: 6px;
+  border-radius: 16px;
   z-index: 5;
+  transform-origin: bottom left;
+  animation: pop 0.2s var(--settle) backwards;
+}
+
+.menu-route {
+  padding: 8px 8px 10px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.menu-route > span {
+  display: block;
+  padding: 0 4px 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.menu-route .segmented {
+  display: flex;
+}
+
+.menu-route .segmented button {
+  flex: 1;
+  white-space: nowrap;
 }
 
 .menu-item {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 11px;
   width: 100%;
+  height: 38px;
+  padding: 0 12px;
   text-align: left;
   border: none;
+  border-radius: 10px;
   background: none;
-  padding: 7px 10px 7px 4px;
-  border-radius: 8px;
-  font-size: 13px;
+  font-weight: 520;
 }
 
-.menu-item:hover {
-  background: rgba(255, 255, 255, 0.08);
+.menu-item svg {
+  color: rgba(255, 255, 255, 0.6);
 }
 
-.menu-item.danger {
-  color: var(--warn);
-}
-
-.menu-check {
-  width: 16px;
-  text-align: center;
-  color: var(--online);
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .small-text {

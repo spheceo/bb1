@@ -71,9 +71,8 @@ final class OverlayCard: CALayer {
 final class VideoView: NSView {
     let displayLayer = AVSampleBufferDisplayLayer()
     private let overlay = OverlayCard()
-    private let banner = OverlayCard()
+    private let waiting = WaitingLayer()
     private var overlayText: NSAttributedString?
-    private var bannerText: NSAttributedString?
     private let blankCursor = NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
 
     var streamSize = CGSize(width: 16, height: 9) { didSet { relayout() } }
@@ -107,7 +106,7 @@ final class VideoView: NSView {
         displayLayer.backgroundColor = NSColor.black.cgColor
         layer!.addSublayer(displayLayer)
         layer!.addSublayer(overlay)
-        layer!.addSublayer(banner)
+        layer!.addSublayer(waiting)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -122,7 +121,7 @@ final class VideoView: NSView {
         super.viewDidChangeBackingProperties()
         let scale = window?.backingScaleFactor ?? 2
         overlay.contentsScale = scale
-        banner.contentsScale = scale
+        waiting.contentsScale = scale
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -137,9 +136,7 @@ final class VideoView: NSView {
         displayLayer.videoGravity = .resize
         let size = overlay.set(overlayText, maxWidth: min(bounds.width - 32, 600))
         overlay.frame = CGRect(x: 16, y: bounds.height - 16 - size.height, width: size.width, height: size.height)
-        let b = banner.set(bannerText, maxWidth: min(bounds.width - 40, 440))
-        banner.frame = CGRect(x: ((bounds.width - b.width) / 2).rounded(), y: ((bounds.height - b.height) / 2).rounded(),
-                              width: b.width, height: b.height)
+        waiting.frame = bounds
         CATransaction.commit()
         window?.invalidateCursorRects(for: self)
     }
@@ -149,15 +146,8 @@ final class VideoView: NSView {
         relayout()
     }
 
-    func setBanner(_ text: String?) {
-        bannerText = text.map {
-            let style = NSMutableParagraphStyle()
-            style.alignment = .center
-            return NSAttributedString(string: $0, attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .medium),
-                                                                .foregroundColor: NSColor.white, .paragraphStyle: style])
-        }
-        relayout()
-    }
+    /// What it's waiting for ("Reconnecting…"), over the last picture. nil: there's a live picture.
+    func setWaiting(_ text: String?) { waiting.set(text) }
 
     private static func format(_ lines: [OverlayLine]) -> NSAttributedString {
         let out = NSMutableAttributedString()
@@ -349,6 +339,19 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
     /// Status text, connected, latest stats (for the menu bar).
     var onUpdate: ((String, Bool, ClientStats?) -> Void)?
     private var endReason: String?
+    private var ended = false
+    /// Connecting without a window: the dashboard shows how it's going, and the window comes with the first picture.
+    private var hidden = false
+    /// The pairing code is asked for on the dashboard then.
+    var onCodeWanted: ((@escaping (String?) -> Void) -> Void)?
+    /// The window is up and has faded in.
+    var onShown: (() -> Void)?
+    /// When this connection was made, and whether a picture has come over it (while `hidden`).
+    private var connectedAt: Date?
+    private var hasPicture = false
+    private let firstPicture = Locked(false)
+    /// The dashboard's screen opens out of the face when it's connected; let most of that play.
+    private static let openingTime: TimeInterval = 0.55
     private var observers: [NSObjectProtocol] = []
 
     init(target: ClientTarget) {
@@ -368,6 +371,9 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
         window.collectionBehavior = [.fullScreenPrimary]
         window.isReleasedWhenClosed = false
         window.backgroundColor = .black
+        // Black like the picture's surroundings, whatever this Mac's own look is (a light one made it white).
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.titlebarAppearsTransparent = true
         window.center()
         // Only one window can own the saved position; a second stream opens a little down and to the right.
         if let other = NSApp.windows.last(where: { $0 !== window && $0.isVisible && $0.title.hasPrefix("bb1 — ") }) {
@@ -379,16 +385,35 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
 
         let renderer = self.renderer, connection = self.connection
         // Weak: the decoder belongs to the connection, so a strong capture would keep both alive forever.
-        connection.decoder.onFrame = { [weak connection] pixelBuffer, captureUs in
+        let firstPicture = self.firstPicture
+        connection.decoder.onFrame = { [weak self, weak connection] pixelBuffer, captureUs in
             renderer.enqueue(pixelBuffer)
             connection?.markDisplayed(captureUs: captureUs)
+            let isFirst = firstPicture.with { (seen: inout Bool) -> Bool in
+                defer { seen = true }
+                return !seen
+            }
+            if isFirst {
+                DispatchQueue.main.async {
+                    self?.hasPicture = true
+                    self?.showWhenReady()
+                }
+            }
         }
         connection.onDisplayStall = { renderer.reset() }
         connection.onStatus = { [weak self] text, connected in
             guard let self else { return }
             self.connected = connected
             self.onUpdate?(text, connected, nil)
-            self.view.setBanner(connected ? nil : text)
+            self.view.setWaiting(connected ? nil : text)
+            if connected {
+                if self.connectedAt == nil { self.connectedAt = Date() }
+                self.showWhenReady()
+            } else {
+                self.connectedAt = nil
+                self.hasPicture = false
+                self.firstPicture.with { $0 = false }
+            }
             if !connected { self.keyboard.reset() }
             if connected {
                 self.connection.setSound(self.settings.sound)
@@ -400,7 +425,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
         connection.onConfig = { [weak self] c in self?.apply(c) }
         connection.askCode = { [weak self] host, reply in
             guard let self else { reply(nil); return }
-            self.askForCode(host, reply)
+            if self.hidden, let ask = self.onCodeWanted { ask(reply) } else { self.askForCode(host, reply) }
         }
         connection.onCursor = { [weak self] c in
             guard let image = NSImage(data: c.png) else { return }
@@ -429,7 +454,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
         connection.onDisplays = { [weak self] d in self?.displays = d }
         connection.onEnded = { [weak self] reason in
             self?.endReason = reason
-            self?.window.close()
+            self?.close()
         }
 
         view.inputEnabled = { [weak self] in (self?.isCapturing ?? false) && (self?.settings.input.mouse ?? false) }
@@ -470,9 +495,52 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
     func show() {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        view.setBanner("Connecting…")
+        view.setWaiting("Connecting to \(MacNames.display(target.label))…")
         keyboard.start()
         connection.start()
+    }
+
+    /// Connects without its window, which comes up by itself with the first picture (or `showNow`).
+    func connectHidden() {
+        hidden = true
+        view.setWaiting("Connecting to \(MacNames.display(target.label))…")
+        keyboard.start()
+        connection.start()
+    }
+
+    /// Connected, with a picture to show, and the dashboard's animation has had its moment: the window fades in.
+    private func showWhenReady() {
+        guard hidden, let connectedAt else { return }
+        // Without a picture (the host can't capture its screen, say), show the window anyway: it says why.
+        let wait = hasPicture && config != nil ? StreamWindowController.openingTime : 3
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, wait - Date().timeIntervalSince(connectedAt))) { [weak self] in
+            guard let self, self.connectedAt == connectedAt else { return }
+            self.showNow()
+        }
+    }
+
+    func showNow() {
+        guard hidden, !ended else { return }
+        hidden = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = false
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.25
+            self.window.animator().alphaValue = 1
+        }, completionHandler: { [weak self] in
+            guard let self, !self.ended else { return }
+            self.window.alphaValue = 1
+            self.updateCaptureState()
+            self.onShown?()
+        })
+    }
+
+    /// Closes the window (also one that hasn't come up yet) and the connection.
+    func close() {
+        window.close()
+        tearDown()
     }
 
     private func apply(_ c: StreamConfig) {
@@ -488,11 +556,17 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
             window.setContentSize(size)
             window.center()
         }
+        if first, hidden {
+            // On screen but see-through, so the first pictures are drawn and it fades in with one.
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderFront(nil)
+        }
     }
 
     /// First-time pairing: the host shows a 6-digit code; type it here.
-    private func askForCode(_ host: String, _ reply: @escaping (String?) -> Void) {
-        view.setBanner("Pairing with \(host)…")
+    func askForCode(_ host: String, _ reply: @escaping (String?) -> Void) {
+        view.setWaiting("Pairing with \(host)…")
         let alert = NSAlert()
         alert.messageText = "Pair with \(host)"
         alert.informativeText = "A 6-digit code is now showing on \(host)'s screen. Type it here. You only do this once."
@@ -612,7 +686,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
         flash("Scroll direction \(view.invertScroll ? "flipped" : "normal")")
     }
 
-    @objc func disconnect() { window.close() }
+    @objc func disconnect() { close() }
 
     /// "LG HDR 4K · 3840×2160 (main)"
     private static func label(_ d: DisplayInfo) -> String {
@@ -728,7 +802,11 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
 
     func windowDidResignKey(_ notification: Notification) { updateCaptureState() }
 
-    func windowWillClose(_ notification: Notification) {
+    func windowWillClose(_ notification: Notification) { tearDown() }
+
+    private func tearDown() {
+        guard !ended else { return }
+        ended = true
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
         keyboard.stop()

@@ -7,12 +7,23 @@ protocol DashboardDelegate: AnyObject {
     var isHosting: Bool { get }
     var hostRole: HostRole? { get }
     var settings: AppSettings { get }
-    func setHosting(_ on: Bool)
+    /// `confirmed`: whoever asks has already asked about cutting off the computers that are watching.
+    func setHosting(_ on: Bool, confirmed: Bool)
     func connect(_ target: ClientTarget)
+    /// The stream that's on its way: no picture yet, so its window isn't up and the dashboard shows it.
+    var connecting: ConnectingStream? { get }
+    func cancelConnecting()
+    func showConnectingWindow()
+    /// The code typed for it (nil: never mind).
+    func answerCode(_ code: String?)
     func updateSettings(_ change: (inout AppSettings) -> Void)
     var startsAtLogin: Bool { get }
     func setStartsAtLogin(_ on: Bool)
     func refreshDock()
+}
+
+extension DashboardDelegate {
+    func setHosting(_ on: Bool) { setHosting(on, confirmed: false) }
 }
 
 /// Names you gave your other Macs, on this Mac only (keyed by the name each Mac announces).
@@ -71,20 +82,29 @@ final class Dashboard: NSObject, NSWindowDelegate {
             self.web = web
             web.install(in: content, window: window)
         } else {
-            useNativeChrome()
+            window.backgroundColor = Style.background
             display(first)
         }
+        makeRoomForButtons()
     }
 
-    /// The native pages: an empty toolbar makes the title bar taller, so the window buttons (and the header
-    /// that lines up with them) sit in a roomy strip instead of against the top edge.
-    private func useNativeChrome() {
+    /// An empty toolbar makes the title bar taller, so the window buttons (and the header that lines up with
+    /// them) sit in a roomy strip instead of against the top edge. The bar itself is see-through.
+    private func makeRoomForButtons() {
         let toolbar = NSToolbar(identifier: "bb1.dashboard")
         toolbar.showsBaselineSeparator = false
         window.toolbar = toolbar
         window.toolbarStyle = .unified
-        window.backgroundColor = Style.background
     }
+
+    /// The page is up, so it shows a connection being made; the stream's window comes with the first picture.
+    var showsConnecting: Bool { web?.isReady ?? false }
+
+    // Full screen has no window buttons, and there an empty toolbar would be a bar over the page.
+    func windowWillEnterFullScreen(_ notification: Notification) { window.toolbar = nil }
+    func windowDidExitFullScreen(_ notification: Notification) { makeRoomForButtons(); refresh() }
+    func windowDidEnterFullScreen(_ notification: Notification) { refresh() }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { makeRoomForButtons() }
 
     /// The web UI didn't load or keeps crashing: the native pages take over (until bb1 restarts).
     func fallBackToNative(_ why: String) {
@@ -92,7 +112,9 @@ final class Dashboard: NSObject, NSWindowDelegate {
         Log.info("dashboard: \(why); showing the native dashboard instead")
         web.remove()
         self.web = nil
-        useNativeChrome()
+        window.backgroundColor = Style.background
+        // Whatever was connecting has nowhere to show itself now: let its own window do that.
+        delegate?.showConnectingWindow()
         display(page)
         if window.isVisible {
             timer?.invalidate()
@@ -101,11 +123,11 @@ final class Dashboard: NSObject, NSWindowDelegate {
     }
 
     func show(_ page: Page? = nil, message: String? = nil) {
+        // Before anything is sent to the page, so it hears that a connection ended together with why.
+        if let message, let web { web.show(message: message) }
         // The web UI remembers which of its pages it's on; only switch it when asked to.
         if web == nil || page != nil { display(page ?? self.page) }
-        if let message {
-            if let web { web.show(message: message) } else { computers?.setMessage(message) }
-        }
+        if let message, web == nil { computers?.setMessage(message) }
         window.makeKeyAndOrderFront(nil)
         if let web { web.focus() } else { window.makeFirstResponder(nil) }
         NSApp.activate(ignoringOtherApps: true)

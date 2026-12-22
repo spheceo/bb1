@@ -1,17 +1,17 @@
 # bb1's window (shared UI)
 
-The main window of every bb1 app — your computers, pairing codes, sharing this computer, settings —
+The main window of every bb1 app — your computers, connecting to one, pairing codes, sharing this computer, settings —
 written once in React. The stream window itself stays native in each app (SDL3, Direct3D, Metal).
 
 ```sh
 bun install
-bun run dev     # in a browser, with sample computers (src/mock.ts): ?demo=sharing, code, watching, many, empty; ?page=settings; ?platform=mac
+bun run dev     # in a browser, with sample computers (src/mock.ts): ?demo=sharing, code, watching, many, empty, looking, found, lost; ?page=settings; ?platform=mac; ?frame=1
 bun run build   # → dist/index.html, one self-contained page (scripts, styles, font) the apps embed
 ```
 
 Each app shows the page in the system's web view and talks to it the same way (`src/bridge.ts`):
 the app sends its whole state (`State` in `src/types.ts`) through `window.bb1Receive`, the page sends
-`Command`s back as JSON. Change `src/types.ts` and the apps' bridges together.
+`Command`s back as JSON. The windows have no title bar, so the page also moves and closes them (`src/Frame.tsx`). Change `src/types.ts` and the apps' bridges together.
 
 | App | Web view | Bridge |
 |---|---|---|

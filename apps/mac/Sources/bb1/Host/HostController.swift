@@ -778,7 +778,7 @@ final class HostController {
         let id = ObjectIdentifier(channel)
         guard !previewing.contains(id) else { return }
         previewing.insert(id)
-        ScreenPreview.capture(maxWidth: min(max(maxWidth, 160), 1600)) { [weak self, weak channel] preview in
+        ScreenPreview.capture(maxWidth: min(max(maxWidth, 160), 3840)) { [weak self, weak channel] preview in
             guard let self else { return }
             self.queue.async {
                 self.previewing.remove(id)

@@ -11,8 +11,9 @@ import WebKit
 ///   something changes and once a second while the window is open.
 /// - Page → app: one JSON command per message (window.webkit.messageHandlers.bb1).
 ///
-/// Every command runs the same code the native pages run. Streams keep their own windows, which ask for
-/// pairing codes themselves, so `stream` stays null here. If the page isn't there, doesn't load, doesn't
+/// Every command runs the same code the native pages run. `stream` is the one that's connecting: the page shows
+/// that (and asks for the pairing code); with the first picture it moves to its own window and is null again
+/// here. The window has no title bar: the page reaches its top and moves it (`frame`, `dragWindow`). If the page isn't there, doesn't load, doesn't
 /// start or keeps crashing, the Dashboard falls back to its native pages.
 final class WebDashboard: NSObject, WKNavigationDelegate {
     /// The page's background (--bg in apps/ui/src/styles.css), so nothing flashes white.
@@ -27,6 +28,7 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
     private let startURL: URL
     /// The page said "ready": it has its bb1Receive and wants the state.
     private var ready = false
+    var isReady: Bool { ready }
     /// The last state sent, so an unchanged one isn't sent again every second.
     private var lastState: String?
     private var pushQueued = false
@@ -73,6 +75,10 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
         if webView.responds(to: NSSelectorFromString("_setDrawsBackground:")) || webView.responds(to: NSSelectorFromString("setDrawsBackground:")) {
             webView.setValue(false, forKey: "drawsBackground")
         }
+        // The page goes under the title bar on purpose: WebKit shouldn't push it down.
+        if webView.responds(to: NSSelectorFromString("_setAutomaticallyAdjustsContentInsets:")) {
+            webView.setValue(false, forKey: "automaticallyAdjustsContentInsets")
+        }
         webView.underPageBackgroundColor = WebDashboard.background
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsMagnification = false
@@ -104,8 +110,8 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
         return nil
     }
 
-    /// Fills the window under the title bar, not behind it: the strip with the window buttons stays the
-    /// window's own, so it drags and double-click zooms like any title bar (a web view would take those clicks).
+    /// Fills the whole window, behind the see-through title bar with the window buttons. A web view takes the
+    /// clicks there, so the page passes them on (dragWindow, zoomWindow).
     func install(in content: NSView, window: NSWindow) {
         window.backgroundColor = WebDashboard.background
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -113,7 +119,7 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
         NSLayoutConstraint.activate([
             webView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: content.safeAreaLayoutGuide.topAnchor),
+            webView.topAnchor.constraint(equalTo: content.topAnchor),
             webView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
         webView.load(URLRequest(url: startURL))
@@ -143,11 +149,10 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
         }
     }
 
-    /// Switch the page to Your computers or Settings, with its own buttons (it keeps the page it's on itself).
+    /// Open or close the page's Settings (it keeps track of that itself).
     func show(_ page: Dashboard.Page) {
         guard ready else { pendingPage = page; return }
-        let button = page == .settings ? "header button.icon-button[title=\"Settings\"]" : "header button.pill.link"
-        webView.evaluateJavaScript("document.querySelector('\(button)')?.click()", completionHandler: nil)
+        webView.evaluateJavaScript("window.bb1Show && window.bb1Show('\(page == .settings ? "settings" : "computers")')", completionHandler: nil)
     }
 
     func show(message: String) {
@@ -254,10 +259,19 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
             }
         case "connect":
             connect(address: str("address"), label: str("label"))
-        case "disconnect", "sendCode":
-            break // the stream window has its own Disconnect and asks for the pairing code itself
+        case "disconnect":
+            app.cancelConnecting() // once it's connected, its own window has Disconnect
+        case "sendCode":
+            app.answerCode(str("code").isEmpty ? nil : str("code"))
+        case "look":
+            guard let e = entry(named: str("name")), let width = c["width"] as? Int else { break }
+            HostPreviews.shared.look(at: e.name, width: width)
+        case "dragWindow":
+            webView.dragWindow()
+        case "zoomWindow":
+            titleBarDoubleClicked(dashboard.window)
         case "setSharing":
-            setSharing(flag("on"))
+            setSharing(flag("on"), confirmed: flag("confirmed"))
         case "setViewerAccess":
             if let viewer, let access = HostController.Access(rawValue: str("what")) {
                 app.hostRole?.host.setAccess(access, flag("on"), viewer: viewer)
@@ -308,7 +322,9 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
         case "cancelPairing":
             app.hostRole?.host.cancelPairing()
         case "forgetPaired":
-            confirmForgetPaired()
+            // The page asked first.
+            PairedDevice.store.save([])
+            Log.info("host: forgot all paired devices")
         case "setMuted":
             let id = str("id")
             var muted = Set(app.settings.mutedApps)
@@ -355,29 +371,14 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
         app.connect(target)
     }
 
-    private func setSharing(_ on: Bool) {
+    private func setSharing(_ on: Bool, confirmed: Bool = false) {
         guard let app = dashboard?.delegate else { return }
         if on, let host = app.hostRole?.host, host.status().listenerError != nil {
             // "Try again" after sharing failed to start listening: start it afresh.
             app.setHosting(false)
             app.setHosting(true)
         } else {
-            app.setHosting(on)
-        }
-    }
-
-    private func confirmForgetPaired() {
-        guard let window = dashboard?.window else { return }
-        let alert = NSAlert()
-        alert.messageText = "Forget all paired computers?"
-        alert.informativeText = "They'll need to pair again (or sign in with Tailscale) next time they connect."
-        alert.addButton(withTitle: "Forget")
-        alert.addButton(withTitle: "Cancel")
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard response == .alertFirstButtonReturn else { return }
-            PairedDevice.store.save([])
-            Log.info("host: forgot all paired devices")
-            self?.setNeedsPush()
+            app.setHosting(on, confirmed: confirmed)
         }
     }
 
@@ -402,8 +403,8 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
             "build": build,
             "tailscaleRunning": dashboard.directory.hasTailscale,
             "computers": computers,
-            // The page reads null as "no stream"; streams have their own windows on the Mac.
-            "stream": NSNull(),
+            "stream": stream(app) ?? NSNull() as Any,
+            "frame": frame(dashboard.window),
             "sharing": sharing(app),
             "settings": [
                 "sound": true, "clipboard": true, "modifierLayout": "standard", // the Mac has no "Connecting" settings
@@ -427,6 +428,30 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
             return nil
         }
         return String(data: data, encoding: .utf8)
+    }
+
+    /// The stream on its way (see the top of this file).
+    private func stream(_ app: DashboardDelegate) -> Any? {
+        guard let c = app.connecting else { return nil }
+        let name = MacNames.display(c.label)
+        var stream: [String: Any] = ["label": name, "status": c.status, "connected": c.connected]
+        if c.asksForCode { stream["askingCode"] = name }
+        return stream
+    }
+
+    /// Where the window buttons are, so the page's top row lines up with them and stays clear of them.
+    private func frame(_ window: NSWindow) -> [String: Any] {
+        guard !window.styleMask.contains(.fullScreen), let m = TitleBar.metrics(in: webView) else { return [:] }
+        return ["left": Double(m.afterButtons.rounded()) - 8, "middle": Double(m.centerFromTop.rounded())]
+    }
+
+    /// What a double click on a title bar does on this Mac (System Settings → Desktop & Dock).
+    private func titleBarDoubleClicked(_ window: NSWindow) {
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "Minimize": window.performMiniaturize(nil)
+        case "None": break
+        default: window.performZoom(nil)
+        }
     }
 
     /// One tile (as ComputersPage.model).
@@ -597,6 +622,19 @@ private final class MessageRelay: NSObject, WKScriptMessageHandler {
 
 /// The page is the app: no Reload / Back in its right-click menu.
 private final class DashboardWebView: WKWebView {
+    private var press: NSEvent?
+
+    override func mouseDown(with event: NSEvent) {
+        press = event
+        super.mouseDown(with: event)
+    }
+
+    /// The page got a press on its top: from here on it moves the window (unless the button is up again).
+    func dragWindow() {
+        guard let press, NSEvent.pressedMouseButtons & 1 != 0 else { return }
+        window?.performDrag(with: press)
+    }
+
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         menu.removeAllItems()
         super.willOpenMenu(menu, with: event)

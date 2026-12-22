@@ -33,7 +33,7 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
   // ?demo=empty / many / failed / elsewhere: no other computers, a lot of them, sharing that didn't start,
   // connected to a computer that isn't in the list.
   if (demo === "empty") s.computers = [];
-  if (demo === "many") s.computers = [...s.computers, ...["Studio", "Living room TV", "Lee’s Gaming PC", "Old ThinkPad"].map((name, i) => ({ name, address: name, online: i < 3, quiet: true, latencyMs: 12 + i }))];
+  if (demo === "many") s.computers = [...s.computers, ...["Studio", "Living room TV", "Lee’s Gaming PC", "Old ThinkPad"].map((name, i) => ({ name, address: name, online: i < 3, quiet: i !== 1, latencyMs: 12 + i }))];
   if (demo === "failed") s.sharing = { state: "failed", error: "The desktop said no to sharing the screen.", viewers: [] };
   if (demo === "elsewhere") s.stream = { label: "100.80.1.2", status: "Connected · 60 fps · 7 ms", connected: true };
   if (demo === "watching") s.sharing = { state: "on", viewers: [{ id: 1, name: "Siphesihle’s MacBook Air", mouse: true, keyboard: true, controller: false }] };
@@ -42,7 +42,7 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
   if (platform === "windows" || platform === "mac") {
     s.platform = platform;
     s.me = platform === "mac" ? "Siphesihle’s MacBook Air M4" : "PC";
-    s.computers = s.computers.map((c, i) => ({ ...c, canForget: c.quiet, canUpdate: i === 0 }));
+    s.computers = s.computers.map((c, i) => ({ ...c, canForget: c.quiet, canUpdate: i === 0, canRename: platform === "mac", ...(platform === "mac" && c.online ? { routes: ["home", "tailscale"] as const, route: "tailscale" as const } : {}) }));
     s.update = { kind: "offer", label: "Update to nightly-41", also: ["Siphesihle’s MacBook Air"] };
     s.updateStatus = { text: "nightly-41 is ready", canCheck: true };
     s.pairedCount = 2;
@@ -58,6 +58,15 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
       s.app = { openAtLogin: true, keepRunning: true, dock: "open" };
     }
   }
+  // ?demo=looking / found / lost: the connecting screen, stopped at that point.
+  const label = "Siphesihle’s MacBook Air M4";
+  if (demo === "looking" || demo === "found" || demo === "lost") s.stream = { label, status: `Connecting to ${label}…`, connected: false };
+  if (demo === "found") setTimeout(() => update((s) => ({ ...s, stream: { label, status: "Connected", connected: true } })), 1500);
+  if (demo === "lost") setTimeout(() => update((s) => ({ ...s, stream: null, lastEnded: "Couldn't sign in: it doesn't remember this computer." })), 300);
+  // ?frame=1: a window without a title bar, as that platform's app has it.
+  if (new URLSearchParams(location.search).get("frame")) {
+    s.frame = platform === "mac" ? { left: 66, middle: 26 } : { buttons: ["minimize", "maximize", "close"], edges: ["top"] };
+  }
   if (demo === "code") s.stream = { label: "Siphesihle’s MacBook Air M4", status: "Waiting for the code", connected: false, askingCode: "Siphesihle’s MacBook Air M4" };
   const update = (f: (s: State) => State) => {
     s = f(s);
@@ -69,12 +78,16 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
       case "connect":
         update((s) => ({ ...s, lastEnded: undefined, stream: { label: c.label || c.address, status: "Connecting…", connected: false } }));
         setTimeout(() => {
+          // Cancelled meanwhile.
+          if (s.stream?.label !== (c.label || c.address)) return;
+          // One that never works, to see that too.
+          if (c.label === "Lee’s Gaming PC") return update((s) => ({ ...s, stream: null, lastEnded: "Couldn't sign in: Lee’s Gaming PC doesn't allow new computers." }));
           const quiet = s.computers.find((x) => x.name === c.label)?.quiet ?? false;
           update((s) => ({
             ...s,
             stream: s.stream && (quiet ? { ...s.stream, status: `Connected to ${s.stream.label}`, connected: true } : { ...s.stream, status: "Waiting for the code", askingCode: s.stream.label }),
           }));
-        }, 900);
+        }, 3200);
         break;
       case "sendCode":
         update((s) => ({ ...s, stream: s.stream && { ...s.stream, askingCode: undefined, status: `Connected to ${s.stream.label}`, connected: true } }));

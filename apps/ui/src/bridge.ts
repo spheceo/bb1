@@ -8,7 +8,7 @@
 // In a plain browser (bun run dev) there's no app: a mock with sample computers stands in, so the
 // UI can be designed without building anything.
 
-import type { Command, State } from "./types";
+import type { Command, Page, State } from "./types";
 import { startMock } from "./mock";
 import { sampleScreen } from "./samples";
 
@@ -19,6 +19,8 @@ declare global {
     ipc?: { postMessage(message: string): void };
     webkit?: { messageHandlers?: { bb1?: { postMessage(message: string): void } } };
     bb1Receive?: (message: { type: "state"; state: State }) => void;
+    /** The app opens one of the page's pages (Settings from the menu bar). App.tsx sets it. */
+    bb1Show?: (page: Page) => void;
   }
 }
 
@@ -38,7 +40,15 @@ export function onState(l: Listener) {
   if (latest) l(latest);
 }
 
+let lastConnect: Command | null = null;
+
+/** The last connection asked for here, to try it again. */
+export function reconnect() {
+  return lastConnect;
+}
+
 export function send(c: Command) {
+  if (c.cmd === "connect") lastConnect = c;
   const json = JSON.stringify(c);
   if (window.ipc) window.ipc.postMessage(json);
   else if (window.webkit?.messageHandlers?.bb1) window.webkit.messageHandlers.bb1.postMessage(json);

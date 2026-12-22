@@ -240,7 +240,7 @@ pub fn quit() {
     }
 }
 
-/// Opens a stream window and connects to `address` ("100.80.66.124", "kenobi.local:47800").
+/// Opens a stream window (hidden while the main window can show the connection being made) and connects to `address` ("100.80.66.124", "kenobi.local:47800").
 pub fn connect_to(address: &str, label: &str) {
     if client().is_some() {
         return;
@@ -248,7 +248,11 @@ pub fn connect_to(address: &str, label: &str) {
     let target = Target::new(address, label);
     logi!("app: connecting to {} at {} (sign-in: {}; routes: {})", target.label, target.address, target.auth.mode(), target.routes.join(", "));
     update_settings(|s| s.last_address = Some(address.to_string()));
-    let video = stream::open(&target.label);
+    let in_main_window = crate::win::webui::active();
+    if in_main_window {
+        connect::show("");
+    }
+    let video = stream::open(&target.label, !in_main_window);
     let settings = settings();
     let generation = GENERATION.fetch_add(1, Relaxed) + 1;
     let events = std::sync::Arc::new(AppEvents { video, generation });
@@ -256,7 +260,9 @@ pub fn connect_to(address: &str, label: &str) {
     stream::attach(client.clone());
     crate::win::gamepad::start(client.clone(), stream::hwnd());
     APP.with(|a| a.borrow_mut().client = Some(client));
-    connect::hide();
+    if !in_main_window {
+        connect::hide();
+    }
 }
 
 /// The stream window was closed (or Disconnect chosen): back to the host list right away.

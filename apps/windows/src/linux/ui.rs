@@ -8,6 +8,9 @@
 //!   once a second (latencies, viewers).
 //! - Page → app: one JSON command per message (window.ipc.postMessage).
 //!
+//! The window has no title bar: the page reaches its top edge, and asks for it to be moved, resized and
+//! closed (WindowCommand).
+//!
 //! The stream runs in its own process (stream.rs), which reports over its stdout and gets pairing
 //! codes on its stdin.
 
@@ -24,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::window::{Icon, Theme, WindowBuilder};
+use tao::window::{Icon, ResizeDirection, Theme, WindowBuilder};
 use wry::WebViewBuilder;
 use wry::http::{Response, header::CONTENT_TYPE};
 
@@ -39,6 +42,37 @@ const PAGE: &str = "<!doctype html><html><body style='background:#09090a;color:#
 enum UserEvent {
     /// Something changed: send the state to the page.
     Push,
+    Window(WindowCommand),
+}
+
+/// What a title bar would do, asked for by the page.
+#[derive(Debug, Clone, Copy)]
+enum WindowCommand {
+    Drag,
+    Resize(ResizeDirection),
+    Zoom,
+    Minimize,
+    Close,
+}
+
+/// Tiling desktops place windows themselves and give them no buttons.
+fn tiling_desktop() -> bool {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
+    ["hyprland", "sway", "niri", "i3", "river", "bspwm", "awesome", "qtile", "dwm", "dwl"].iter().any(|d| desktop.split(':').any(|x| x == *d))
+}
+
+fn resize_direction(edge: &str) -> Option<ResizeDirection> {
+    Some(match edge {
+        "top" => ResizeDirection::North,
+        "bottom" => ResizeDirection::South,
+        "left" => ResizeDirection::West,
+        "right" => ResizeDirection::East,
+        "topLeft" => ResizeDirection::NorthWest,
+        "topRight" => ResizeDirection::NorthEast,
+        "bottomLeft" => ResizeDirection::SouthWest,
+        "bottomRight" => ResizeDirection::SouthEast,
+        _ => return None,
+    })
 }
 
 /// The stream window's process, and what it last said.
@@ -101,11 +135,10 @@ pub fn run() {
         .with_inner_size(tao::dpi::LogicalSize::new(1100.0, 760.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(480.0, 420.0))
         .with_theme(Some(Theme::Dark))
+        .with_decorations(false)
         .with_window_icon(icon())
         .build(&event_loop)
         .expect("couldn't open bb1's window");
-
-    dark_title_bar();
 
     let settings = Settings::load();
     let start_sharing = settings.sharing;
@@ -159,47 +192,64 @@ pub fn run() {
     if start_sharing {
         start_sharing_now(&model, &proxy);
     }
+    let tiling = tiling_desktop();
+    let frame = move |maximized: bool| {
+        if tiling {
+            return json!({ "buttons": [], "maximized": maximized });
+        }
+        json!({
+            "buttons": ["minimize", "maximize", "close"],
+            "maximized": maximized,
+            "edges": ["top", "bottom", "left", "right", "topLeft", "topRight", "bottomLeft", "bottomRight"],
+        })
+    };
+    let quit = {
+        let model = model.clone();
+        move || {
+            let mut m = model.lock().unwrap();
+            disconnect(&mut m);
+            if let Share::On(s) = std::mem::replace(&mut m.share, Share::Off) {
+                s.stop();
+            }
+        }
+    };
     let mut last_push = Instant::now() - Duration::from_secs(10);
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1));
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                let mut m = model.lock().unwrap();
-                disconnect(&mut m);
-                if let Share::On(s) = std::mem::replace(&mut m.share, Share::Off) {
-                    s.stop();
-                }
+                quit();
                 *control_flow = ControlFlow::Exit;
             }
             Event::WindowEvent { event: WindowEvent::Focused(on), .. } => directory.set_active(on),
+            Event::UserEvent(UserEvent::Window(c)) => match c {
+                WindowCommand::Drag => {
+                    let _ = window.drag_window();
+                }
+                WindowCommand::Resize(d) => {
+                    let _ = window.drag_resize_window(d);
+                }
+                WindowCommand::Zoom => window.set_maximized(!window.is_maximized()),
+                WindowCommand::Minimize => window.set_minimized(true),
+                WindowCommand::Close => {
+                    quit();
+                    *control_flow = ControlFlow::Exit;
+                }
+            },
+            Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
+                let _ = proxy.send_event(UserEvent::Push); // maximized, or not any more
+            }
             Event::UserEvent(UserEvent::Push) => {
-                push(&webview, &model, &directory);
+                push(&webview, &model, &directory, frame(window.is_maximized()));
                 last_push = Instant::now();
             }
             Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) if last_push.elapsed() >= Duration::from_millis(900) => {
-                push(&webview, &model, &directory);
+                push(&webview, &model, &directory, frame(window.is_maximized()));
                 last_push = Instant::now();
             }
             _ => {}
         }
     });
-}
-
-/// The window's title bar (GTK's header bar) in the page's background colour, so the window is one
-/// piece of graphite.
-fn dark_title_bar() {
-    use gtk::prelude::*;
-    let css = gtk::CssProvider::new();
-    let style = "headerbar, .titlebar, headerbar:backdrop, .titlebar:backdrop { \
-        background: #09090a; background-image: none; border: none; box-shadow: none; color: #f2f3f5; } \
-        headerbar .title { color: #f2f3f5; font-weight: 600; } \
-        headerbar:backdrop .title { color: rgba(255, 255, 255, 0.5); } \
-        window.csd, window.csd decoration { background: #09090a; }";
-    if css.load_from_data(style.as_bytes()).is_ok()
-        && let Some(screen) = gtk::gdk::Screen::default()
-    {
-        gtk::StyleContext::add_provider_for_screen(&screen, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    }
 }
 
 fn icon() -> Option<Icon> {
@@ -232,7 +282,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// The state the page shows (apps/ui/src/types.ts, State).
-fn state(model: &Shared, directory: &Directory) -> Value {
+fn state(model: &Shared, directory: &Directory, frame: Value) -> Value {
     let m = model.lock().unwrap();
     let computers: Vec<Value> = directory
         .entries()
@@ -269,6 +319,7 @@ fn state(model: &Shared, directory: &Directory) -> Value {
     let s = &m.settings;
     json!({
         "platform": "linux",
+        "frame": frame,
         "me": m.me,
         "build": crate::core::updater::build_name(crate::core::updater::BUILD),
         "tailscaleRunning": directory.tailscale_running(),
@@ -300,8 +351,8 @@ fn state(model: &Shared, directory: &Directory) -> Value {
     })
 }
 
-fn push(webview: &wry::WebView, model: &Shared, directory: &Directory) {
-    let s = state(model, directory);
+fn push(webview: &wry::WebView, model: &Shared, directory: &Directory, frame: Value) {
+    let s = state(model, directory, frame);
     let _ = webview.evaluate_script(&format!("window.bb1Receive && window.bb1Receive({{type:'state',state:{s}}})"));
 }
 
@@ -311,6 +362,20 @@ fn command(model: &Shared, directory: &Directory, proxy: &EventLoopProxy<UserEve
     let b = |k: &str| c.get(k).and_then(Value::as_bool).unwrap_or(false);
     match c.get("cmd").and_then(Value::as_str).unwrap_or_default() {
         "ready" => directory.set_active(true),
+        "look" => directory.look(&s("name"), c.get("width").and_then(Value::as_i64).unwrap_or(0)),
+        "dragWindow" | "resizeWindow" | "zoomWindow" | "minimizeWindow" | "closeWindow" => {
+            let what = match c["cmd"].as_str().unwrap_or_default() {
+                "dragWindow" => Some(WindowCommand::Drag),
+                "resizeWindow" => resize_direction(&s("edge")).map(WindowCommand::Resize),
+                "zoomWindow" => Some(WindowCommand::Zoom),
+                "minimizeWindow" => Some(WindowCommand::Minimize),
+                _ => Some(WindowCommand::Close),
+            };
+            if let Some(what) = what {
+                let _ = proxy.send_event(UserEvent::Window(what));
+            }
+            return;
+        }
         "connect" => connect(model, proxy, &s("address"), &s("label")),
         "disconnect" => disconnect(&mut model.lock().unwrap()),
         "sendCode" => {

@@ -23,6 +23,12 @@ use std::time::{Duration, Instant, SystemTime};
 const MIN_PREVIEW_BUILD: i64 = 15;
 const PREVIEW_EVERY: Duration = Duration::from_secs(4);
 const PREVIEW_WIDTH: i64 = 1600;
+/// The widest picture worth asking for (Macs older than nightly-50 send 1600 at most).
+const PREVIEW_WIDTH_MAX: i64 = 3840;
+/// The computers in the corner get a new picture every this many rounds; the one filling the window, every one.
+const SMALL_PREVIEW_ROUNDS: u32 = 3;
+/// A big picture that took longer than this to arrive isn't worth it on this connection.
+const SLOW_PREVIEW: Duration = Duration::from_millis(2500);
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -64,6 +70,8 @@ struct State {
     /// `tailscale status` failed once after working: wait for a second failure before believing it.
     tailscale_missed: bool,
     next_version: u64,
+    /// The computer whose picture fills the window, and how many pixels wide it's shown.
+    looked: Option<(String, i64)>,
 }
 
 #[derive(Clone)]
@@ -128,6 +136,11 @@ impl Directory {
 
     pub fn build(&self, name: &str) -> Option<i64> {
         self.state.lock().unwrap().builds.get(name).copied()
+    }
+
+    /// This computer's picture fills the window now, that many pixels wide: get it sharp, right away.
+    pub fn look(&self, name: &str, width: i64) {
+        self.state.lock().unwrap().looked = Some((name.to_string(), width.clamp(PREVIEW_WIDTH, PREVIEW_WIDTH_MAX)));
     }
 
     /// Pause previews while streaming or hidden (they'd only cost bandwidth).
@@ -382,13 +395,21 @@ impl Directory {
         let mut seq = 0u32;
         let mut sent_at = Instant::now();
         let mut answers_pings = false;
+        let looked = || self.state.lock().unwrap().looked.as_ref().filter(|l| l.0 == name).map(|l| l.1);
+        // The connection is too slow for big pictures.
+        let mut small = false;
         while !stop.load(Relaxed) {
+            let round = seq;
             seq = seq.wrapping_add(1);
+            let big = looked();
             ch.send(&Msg::Ping(v(PingMsg { seq, client_us: now_us(), received: 0, decoded: 0, displayed: 0, rtt_ms: None })))?;
-            ch.send(&Msg::RequestPreview { max_width: PREVIEW_WIDTH })?;
-            sent_at = if answers_pings { sent_at } else { Instant::now() };
+            if big.is_some() || round % SMALL_PREVIEW_ROUNDS == 0 {
+                ch.send(&Msg::RequestPreview { max_width: big.filter(|_| !small).unwrap_or(PREVIEW_WIDTH) })?;
+                sent_at = Instant::now();
+            }
             let deadline = Instant::now() + PREVIEW_EVERY;
-            while Instant::now() < deadline && !stop.load(Relaxed) {
+            // Until the next round, or until it's picked (or shown bigger).
+            while Instant::now() < deadline && !stop.load(Relaxed) && looked() <= big {
                 let left = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(500));
                 match ch.receive(left.max(Duration::from_millis(1))) {
                     Ok(Some(Msg::Pong(p))) => {
@@ -399,6 +420,10 @@ impl Directory {
                     }
                     Ok(Some(Msg::Preview(p))) => {
                         let p = p.v;
+                        if big.is_some() && !small && sent_at.elapsed().as_secs_f64() - p.capture_ms / 1000.0 > SLOW_PREVIEW.as_secs_f64() {
+                            logi!("previews: {name} is on a slow connection; asking for smaller pictures");
+                            small = true;
+                        }
                         let mut s = self.state.lock().unwrap();
                         if !answers_pings {
                             let ms = sent_at.elapsed().as_secs_f64() * 1000.0 - p.capture_ms;

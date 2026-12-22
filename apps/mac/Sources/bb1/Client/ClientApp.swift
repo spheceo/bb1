@@ -84,6 +84,15 @@ extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
+/// A stream on its way, for the dashboard to show.
+struct ConnectingStream {
+    var label: String
+    var status: String
+    var connected: Bool
+    /// The other Mac shows a 6-digit code to type here.
+    var asksForCode: Bool
+}
+
 /// Client mode: the stream windows (one per Mac, side by side if you like), and the client part of the menu bar menu.
 final class ClientRole: NSObject {
     let options: ClientOptions
@@ -93,6 +102,8 @@ final class ClientRole: NSObject {
     /// Show/hide the dashboard (set by the app).
     var showDashboard: ((String?) -> Void)?
     var hideDashboard: (() -> Void)?
+    /// The dashboard can show a connection being made (its web page does; the native pages don't).
+    var dashboardShowsConnecting: () -> Bool = { false }
 
     /// One open stream: its window and what it last reported.
     private final class Stream {
@@ -100,6 +111,10 @@ final class ClientRole: NSObject {
         var status = "Connecting…"
         var connected = false
         var stats: ClientStats?
+        /// Its window is up. Until then the dashboard shows it.
+        var shown = false
+        /// Where the pairing code goes, while one is wanted.
+        var codeReply: ((String?) -> Void)?
         init(_ controller: StreamWindowController) { self.controller = controller }
     }
     /// Oldest first. Every open stream window is owned here: a window whose controller went away would
@@ -124,9 +139,15 @@ final class ClientRole: NSObject {
     func showConnect(_ message: String?) { showDashboard?(message) }
 
     private func open(_ target: ClientTarget) {
-        hideDashboard?()
+        let inDashboard = dashboardShowsConnecting()
+        if let onItsWay = streams.first(where: { !$0.shown }) {
+            if onItsWay.controller.target.label == target.label { showDashboard?(nil); return }
+            cancelConnecting()
+        }
+        if inDashboard { showDashboard?(nil) } else { hideDashboard?() }
         // Already streaming from that Mac: bring its window forward instead of a second stream.
         if let existing = streams.first(where: { $0.controller.target.label == target.label }) {
+            hideDashboard?()
             existing.controller.window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -143,7 +164,15 @@ final class ClientRole: NSObject {
         }
         c.onClosed = { [weak self, weak stream] reason in
             guard let self else { return }
+            let shown = stream?.shown ?? false // before the list, its only owner, lets go of it
             self.streams.removeAll { $0 === stream }
+            guard shown else {
+                // It never got its window: the dashboard still shows it, so say there why it didn't work out
+                // (or nothing, if you cancelled).
+                if let reason { self.showConnect(reason) }
+                self.onChange?()
+                return
+            }
             self.onChange?()
             DispatchQueue.main.async {
                 // Closed on purpose: that's it (no window, so the Dock icon goes too).
@@ -151,9 +180,59 @@ final class ClientRole: NSObject {
                 if let reason { self.showConnect(reason) } else { self.windowsClosed() }
             }
         }
+        c.onCodeWanted = { [weak self, weak stream] reply in
+            guard let stream else { reply(nil); return }
+            stream.codeReply = reply
+            self?.onChange?()
+        }
+        c.onShown = { [weak self, weak stream] in
+            guard let self, let stream else { return }
+            stream.shown = true
+            self.onChange?() // the dashboard goes back to normal, behind the window that's now over it
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.hideDashboard?() }
+        }
         streams.append(stream)
-        c.show()
+        if inDashboard {
+            c.connectHidden()
+        } else {
+            stream.shown = true
+            c.show()
+        }
         onChange?()
+    }
+
+    // MARK: Before the window is up
+
+    private var onItsWay: Stream? { streams.last { !$0.shown } }
+
+    var connecting: ConnectingStream? {
+        onItsWay.map { ConnectingStream(label: $0.controller.target.label, status: $0.status, connected: $0.connected,
+                                        asksForCode: $0.codeReply != nil) }
+    }
+
+    func cancelConnecting() {
+        guard let stream = onItsWay else { return }
+        stream.controller.close()
+        stream.codeReply?(nil)
+        stream.codeReply = nil
+    }
+
+    func answerCode(_ code: String?) {
+        guard let stream = onItsWay, let reply = stream.codeReply else { return }
+        stream.codeReply = nil
+        stream.status = "Checking the code…"
+        reply(code)
+        onChange?()
+    }
+
+    /// The dashboard can't show it any more (its web page gave up): the stream's own window does.
+    func showConnectingWindow() {
+        guard let stream = onItsWay else { return }
+        stream.controller.showNow()
+        if let reply = stream.codeReply {
+            stream.codeReply = nil
+            stream.controller.askForCode(stream.controller.target.label, reply)
+        }
     }
 
     func windowsClosed() {
@@ -162,7 +241,7 @@ final class ClientRole: NSObject {
 
     /// The stream the Stream menu is about: the focused stream window, else the newest.
     private var current: Stream? {
-        streams.first { $0.controller.window.isKeyWindow } ?? streams.last
+        streams.first { $0.controller.window.isKeyWindow } ?? streams.last { $0.shown }
     }
 
     /// Fills the app's "Stream" menu (top menu bar) each time it opens.
@@ -180,7 +259,7 @@ final class ClientRole: NSObject {
     @objc private func connectMenu() { showConnect(nil) }
     @objc private func disconnect(_ sender: NSMenuItem) {
         guard sender.tag < streams.count else { return }
-        streams[sender.tag].controller.window.close()
+        streams[sender.tag].controller.close()
     }
 
     var isActive: Bool { streams.contains { $0.connected } }
@@ -203,7 +282,7 @@ final class ClientRole: NSObject {
             sub.autoenablesItems = false
             stream.controller.menuItems().forEach(sub.addItem)
             options.submenu = sub
-            menu.addItem(options)
+            if stream.shown { menu.addItem(options) }
             let disconnect = NSMenuItem(title: "Disconnect", action: #selector(disconnect(_:)), keyEquivalent: "")
             disconnect.target = self
             disconnect.tag = i

@@ -29,6 +29,8 @@ const WM_APP_FULLSCREEN: u32 = WM_APP + 10;
 const WM_APP_SCREEN: u32 = WM_APP + 11;
 const TIMER_CLIPBOARD: usize = 2;
 const TIMER_MOVE: usize = 3;
+/// Puts the window on screen once connected.
+const TIMER_APPEAR: usize = 4;
 /// At most one pointer move per this long (125 a second, about what a Mac sends). A 500–1000 Hz
 /// mouse would otherwise flood the Mac with moves it has to replay one by one, and input falls behind.
 const MOVE_EVERY: std::time::Duration = std::time::Duration::from_millis(8);
@@ -131,6 +133,8 @@ struct State {
     layout: ModifierLayout,
     hook: Option<HHOOK>,
     connected: bool,
+    /// The window is up. Until then the main window shows the connection being made.
+    shown: bool,
     status_text: String,
     audio: Option<AudioOut>,
 }
@@ -149,8 +153,8 @@ pub fn hwnd() -> Option<HWND> {
     with(|s| s.hwnd)
 }
 
-/// Creates the stream window and its video thread.
-pub fn open(label: &str) -> Sender<VideoCmd> {
+/// Creates the stream window and its video thread. Not `visible`: it comes up by itself once connected.
+pub fn open(label: &str, visible: bool) -> Sender<VideoCmd> {
     close();
     unsafe {
         let instance = GetModuleHandleW(None).unwrap();
@@ -222,15 +226,32 @@ pub fn open(label: &str) -> Sender<VideoCmd> {
                 layout: ModifierLayout::from_id(&settings.modifier_layout),
                 hook,
                 connected: false,
+                shown: visible,
                 status_text: String::new(),
                 audio: None,
             })
         });
         update_menu();
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
+        if visible {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+        }
         video
     }
+}
+
+pub fn shown() -> bool {
+    with(|s| s.shown).unwrap_or(false)
+}
+
+/// Connected: the window comes up, and the main window goes.
+fn appear() {
+    let Some(hwnd) = with(|s| (!std::mem::replace(&mut s.shown, true)).then_some(s.hwnd)).flatten() else { return };
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+    }
+    crate::win::connect::hide();
 }
 
 pub fn attach(client: Client) {
@@ -273,10 +294,22 @@ fn refresh_title(extra: &str) {
 }
 
 pub fn status(text: &str, connected: bool) {
-    with(|s| {
+    let waiting = with(|s| {
         s.status_text = text.to_string();
         s.connected = connected;
-    });
+        (!s.shown).then_some(s.hwnd)
+    })
+    .flatten();
+    if let Some(hwnd) = waiting {
+        // The main window's face opens into the other screen first (and the first picture arrives meanwhile).
+        unsafe {
+            if connected {
+                SetTimer(Some(hwnd), TIMER_APPEAR, 600, None);
+            } else {
+                let _ = KillTimer(Some(hwnd), TIMER_APPEAR);
+            }
+        }
+    }
     refresh_title(text);
 }
 
@@ -888,6 +921,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 send(Msg::CapsLock(v(on)));
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_TIMER if wparam.0 == TIMER_APPEAR => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_APPEAR);
+            }
+            appear();
+            LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_CLIPBOARD => {
             if app::settings().clipboard {

@@ -7,6 +7,9 @@
 //! Move the pointer off the picture and the keyboard is this computer's again.
 //! - Ctrl+Alt+Enter: full screen. Ctrl+Alt+→ / ←: the host's next / previous screen.
 //!
+//! Started by the main window, it stays hidden until there's a picture: that window shows the connection
+//! being made (apps/ui, Connecting.tsx).
+//!
 //! It runs as its own process so the main window (ui.rs) stays responsive. It talks to that window
 //! over stdout (lines starting with "@": status, ended, ask-code, …) and reads pairing codes from
 //! stdin. Started from a terminal, it asks for the code there.
@@ -28,6 +31,9 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Connected but without a picture for this long: show the window anyway, it says what's wrong.
+const SHOW_WITHOUT_PICTURE: Duration = Duration::from_secs(3);
 
 /// At most one pointer move per this long (125 a second, about what a Mac sends).
 const MOVE_EVERY: Duration = Duration::from_millis(8);
@@ -214,6 +220,9 @@ struct Window {
     /// The picture's place in the window, in pixels.
     picture_rect: SDL_FRect,
     has_picture: bool,
+    /// Not on screen yet; `connected_at` is when to stop waiting for a picture from.
+    hidden: bool,
+    connected_at: Option<Instant>,
     focused: bool,
     pointer_inside: bool,
     fullscreen: bool,
@@ -266,6 +275,8 @@ pub fn run(address: &str, label: &str) {
     let client = Client::start(target, events, settings.sound, false);
     *client_cell.lock().unwrap() = Some(client.clone());
 
+    // From a terminal there's no other window to show how it's going.
+    let hidden = !std::io::stdin().is_terminal();
     let (window, renderer) = unsafe {
         // 80% of the screen at 16:10.
         let mut w = 1280;
@@ -281,7 +292,11 @@ pub fn run(address: &str, label: &str) {
             }
         }
         let title = CString::new(format!("{label} — bb1")).unwrap();
-        let window = SDL_CreateWindow(title.as_ptr(), w, h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+        let mut flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+        if hidden {
+            flags |= SDL_WINDOW_HIDDEN;
+        }
+        let window = SDL_CreateWindow(title.as_ptr(), w, h, flags);
         if window.is_null() {
             let e = CStr::from_ptr(SDL_GetError()).to_string_lossy().into_owned();
             tell("ended", &format!("Couldn't open a window: {e}"));
@@ -316,6 +331,8 @@ pub fn run(address: &str, label: &str) {
         settings,
         picture_rect: SDL_FRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
         has_picture: false,
+        hidden,
+        connected_at: None,
         focused: true,
         pointer_inside: false,
         fullscreen: false,
@@ -365,6 +382,9 @@ pub fn run(address: &str, label: &str) {
             }
         }
         w.flush_move(false);
+        if w.connected_at.is_some_and(|t| t.elapsed() > SHOW_WITHOUT_PICTURE) {
+            w.appear();
+        }
         if w.status_until.is_some_and(|t| Instant::now() > t) {
             w.status_until = None;
             w.render();
@@ -723,6 +743,7 @@ impl Window {
                     self.status_until = None;
                 } else if !was {
                     self.status.clear();
+                    self.connected_at = Some(Instant::now());
                 }
                 self.update_grab();
                 self.render();
@@ -799,13 +820,29 @@ impl Window {
                 }
             }
         }
-        if !self.has_picture {
-            self.has_picture = true;
+        self.has_picture = true;
+        self.appear();
+        self.render();
+    }
+
+    /// Puts the window on screen, if it isn't yet.
+    fn appear(&mut self) {
+        self.connected_at = None;
+        if !self.hidden {
+            return;
+        }
+        self.hidden = false;
+        unsafe {
+            SDL_ShowWindow(self.window);
+            SDL_RaiseWindow(self.window);
         }
         self.render();
     }
 
     fn render(&mut self) {
+        if self.hidden {
+            return;
+        }
         unsafe {
             let r = self.renderer;
             SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
