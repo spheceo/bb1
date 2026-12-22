@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// The first host build that answers preview requests.
 const MIN_PREVIEW_BUILD: i64 = 15;
 const PREVIEW_EVERY: Duration = Duration::from_secs(4);
-const PREVIEW_WIDTH: i64 = 960;
+const PREVIEW_WIDTH: i64 = 1600;
 
 #[derive(Clone, Debug)]
 pub struct Entry {

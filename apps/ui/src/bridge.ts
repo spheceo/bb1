@@ -10,6 +10,7 @@
 
 import type { Command, State } from "./types";
 import { startMock } from "./mock";
+import { sampleScreen } from "./samples";
 
 type Listener = (s: State) => void;
 
@@ -46,6 +47,7 @@ export function send(c: Command) {
 
 /** Where a computer's latest screenshot is served (the app answers this URL itself). */
 export function previewUrl(platform: State["platform"], name: string, version: number) {
+  if (mockSend) return sampleScreen(name);
   const path = `preview/${encodeURIComponent(name)}?v=${version}`;
   if (platform === "windows") return `http://bb1.localhost/${path}`;
   if (platform === "mac" || platform === "linux") return `bb1://localhost/${path}`;

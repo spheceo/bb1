@@ -14,7 +14,8 @@ final class HostPreviews {
     /// The first build whose host answers preview requests.
     static let minimumHostBuild = 15
     private static let interval: TimeInterval = 4
-    private static let maxWidth = 960
+    /// One screenshot fills the dashboard window (hosts send 1600 at most).
+    private static let maxWidth = 1600
 
     struct Preview {
         var image: CGImage

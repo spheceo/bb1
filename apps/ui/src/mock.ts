@@ -10,8 +10,8 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
     build: "nightly-38",
     tailscaleRunning: true,
     computers: [
-      { name: "Siphesihle’s MacBook Air", address: "100.80.66.124", online: true, quiet: true, latencyMs: 7 },
-      { name: "Siphesihle’s MacBook Air M4", address: "192.168.68.103:47800", online: true, quiet: false, latencyMs: 3 },
+      { name: "Siphesihle’s MacBook Air", address: "100.80.66.124", online: true, quiet: true, latencyMs: 7, previewVersion: 1 },
+      { name: "Siphesihle’s MacBook Air M4", address: "192.168.68.103:47800", online: true, quiet: false, latencyMs: 3, previewVersion: 1 },
       { name: "PC", online: false, quiet: true, previewAgo: "2 days ago" },
     ],
     stream: null,
@@ -30,6 +30,13 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
     };
     s.stream = { label: "Siphesihle’s MacBook Air", status: "Connected · 60 fps · 7 ms", connected: true };
   }
+  // ?demo=empty / many / failed / elsewhere: no other computers, a lot of them, sharing that didn't start,
+  // connected to a computer that isn't in the list.
+  if (demo === "empty") s.computers = [];
+  if (demo === "many") s.computers = [...s.computers, ...["Studio", "Living room TV", "Lee’s Gaming PC", "Old ThinkPad"].map((name, i) => ({ name, address: name, online: i < 3, quiet: true, latencyMs: 12 + i }))];
+  if (demo === "failed") s.sharing = { state: "failed", error: "The desktop said no to sharing the screen.", viewers: [] };
+  if (demo === "elsewhere") s.stream = { label: "100.80.1.2", status: "Connected · 60 fps · 7 ms", connected: true };
+  if (demo === "watching") s.sharing = { state: "on", viewers: [{ id: 1, name: "Siphesihle’s MacBook Air", mouse: true, keyboard: true, controller: false }] };
   // ?platform=windows / mac: what those apps add (update button, sound, controllers, permissions…).
   const platform = new URLSearchParams(location.search).get("platform");
   if (platform === "windows" || platform === "mac") {
