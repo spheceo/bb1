@@ -97,7 +97,8 @@ fn main() {
     }
     let seconds: u64 = arg("--seconds").and_then(|s| s.parse().ok()).unwrap_or(6);
     let mut target = Target::new(&host, "");
-    if args.iter().any(|a| a == "--pair") || arg("--code").is_some() || arg("--code-file").is_some() {
+    // With just --code or --code-file it signs in like the app: Tailscale first, a code if that's refused.
+    if args.iter().any(|a| a == "--pair") {
         if !matches!(target.auth, Auth::Device(_)) { target.auth = Auth::Code; }
     }
     eprintln!("signing in to {} with {}", target.address, target.auth.mode());

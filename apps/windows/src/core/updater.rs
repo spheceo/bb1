@@ -203,7 +203,7 @@ impl Updater {
                 return Pill::Failed(why.clone());
             }
         }
-        if let Some(r) = newer {
+        if newer.is_some() {
             return Pill::Offer { label: "Install Update".into(), also: behind.to_vec() };
         }
         if s.latest.is_some() && !behind.is_empty() {
