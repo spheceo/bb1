@@ -296,17 +296,15 @@ impl Gfx {
         unsafe { self.t().PopAxisAlignedClip() };
     }
 
-    /// The bb1 mark: a rounded screen outline with its left half solid, at `opacity` white.
+    /// The bb1 mark: a solid screen with two eyes looking to the right, at `opacity` white over `behind`.
     pub fn mark(&mut self, r: D2D_RECT_F, opacity: f32, behind: Color) {
-        // Blend with what's behind once, so the fill and the outline don't double up.
         let c = Color(behind.0 + (1.0 - behind.0) * opacity, behind.1 + (1.0 - behind.1) * opacity, behind.2 + (1.0 - behind.2) * opacity, 1.0);
-        let w = r.right - r.left;
-        let line = w * 7.5 / 76.0;
-        let radius = w * 14.0 / 76.0;
-        self.stroke_round(r, radius, c, line);
-        self.push_rect_clip(D2D_RECT_F { left: r.left - line, top: r.top - line, right: r.left + w / 2.0, bottom: r.bottom + line });
-        self.fill_round(r, radius, c);
-        self.pop_rect_clip();
+        // The icon's proportions: an 84×66 screen with 11×25 eyes.
+        let (w, h) = ((r.right - r.left) / 84.0, (r.bottom - r.top) / 66.0);
+        self.fill_round(r, 19.0 * w, c);
+        for x in [33.0, 57.0] {
+            self.fill_round(rect(r.left + x * w, r.top + 17.0 * h, 11.0 * w, 25.0 * h), 5.5 * w, behind);
+        }
     }
 
     /// A pill button: solid white (primary) or a faint outline (secondary). Returns its rectangle.

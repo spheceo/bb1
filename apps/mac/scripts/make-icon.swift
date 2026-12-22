@@ -1,4 +1,4 @@
-// Draws the bb1 app icon ("Half": a rounded screen, left half solid) at every macOS size
+// Draws the bb1 app icon (a screen with a face) at every macOS size
 // and writes Resources/AppIcon.icns. Run: swift scripts/make-icon.swift
 import AppKit
 
@@ -36,22 +36,22 @@ func draw(_ px: Int) -> Data {
     tilePath.lineWidth = 2 * s
     tilePath.stroke()
 
-    // The mark, from the 128-unit design grid: screen 76×60 at (26,34), radius 14, stroke 7.
+    // The mark, on a 128-unit grid: a white screen with two eyes looking to the right.
+    // At 32 px and under the screen is bigger and the eyes wider, so the face doesn't blur away.
     let u = 824 * s / 128
-    func r(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSRect {
-        NSRect(x: tile.minX + x * u, y: tile.maxY - (y + h) * u, width: w * u, height: h * u)
+    func fill(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, radius: CGFloat, _ color: NSColor) {
+        color.setFill()
+        NSBezierPath(roundedRect: NSRect(x: tile.minX + x * u, y: tile.maxY - (y + h) * u, width: w * u, height: h * u),
+                     xRadius: radius * u, yRadius: radius * u).fill()
     }
-    let screen = r(26, 34, 76, 60)
-    let outline = NSBezierPath(roundedRect: screen, xRadius: 14 * u, yRadius: 14 * u)
-    NSColor.white.setStroke()
-    outline.lineWidth = 7.5 * u
-    outline.stroke()
-    NSGraphicsContext.saveGraphicsState()
-    NSBezierPath(rect: NSRect(x: screen.minX - 10 * u, y: screen.minY - 10 * u, width: screen.width / 2 + 10 * u, height: screen.height + 20 * u)).addClip()
-    NSColor.white.setFill()
-    outline.fill()
-    outline.stroke()
-    NSGraphicsContext.restoreGraphicsState()
+    let ink = NSColor(srgbRed: 0.09, green: 0.094, blue: 0.106, alpha: 1)
+    if px <= 32 {
+        fill(17, 27, 94, 74, radius: 21, .white)
+        for x: CGFloat in [49.5, 79.5] { fill(x, 45, 15, 30, radius: 7.5, ink) }
+    } else {
+        fill(22, 31, 84, 66, radius: 19, .white)
+        for x: CGFloat in [55, 79] { fill(x, 48, 11, 25, radius: 5.5, ink) }
+    }
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!

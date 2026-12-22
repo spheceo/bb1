@@ -1,21 +1,24 @@
 import AppKit
 
-/// The "Half" mark as a menu bar template image: a rounded screen, left half solid.
+/// The bb1 mark as a menu bar template image: a solid screen with two eyes looking to the right.
 enum MenuBarIcon {
+    /// The outline's centre line while updating; with its 1.5 pt line it covers the same 16×12 as `face`.
     private static let screen = NSRect(x: 1.75, y: 3.75, width: 14.5, height: 10.5)
 
+    /// The resting mark, on whole points so the eyes stay sharp on a non-Retina screen too.
+    private static let face: NSBezierPath = {
+        let path = NSBezierPath(roundedRect: NSRect(x: 1, y: 3, width: 16, height: 12), xRadius: 3.75, yRadius: 3.75)
+        for x: CGFloat in [7, 12] {
+            path.appendRoundedRect(NSRect(x: x, y: 7, width: 2, height: 5), xRadius: 1, yRadius: 1)
+        }
+        path.windingRule = .evenOdd
+        return path
+    }()
+
     static let image: NSImage = {
-        let size = NSSize(width: 18, height: 18)
-        let image = NSImage(size: size, flipped: false) { _ in
-            let path = NSBezierPath(roundedRect: screen, xRadius: 3, yRadius: 3)
-            path.lineWidth = 1.5
-            NSColor.black.setStroke()
-            path.stroke()
-            NSGraphicsContext.saveGraphicsState()
-            NSBezierPath(rect: NSRect(x: 0, y: 0, width: screen.midX, height: 18)).addClip()
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             NSColor.black.setFill()
-            path.fill()
-            NSGraphicsContext.restoreGraphicsState()
+            face.fill()
             return true
         }
         image.isTemplate = true
@@ -24,7 +27,7 @@ enum MenuBarIcon {
     }()
 
     /// Updating: the screen fills up from the left like a progress bar, with a gap inside the outline
-    /// so it never looks like the resting mark (whose left half is solid right up to the edge).
+    /// so it never looks like the resting mark (solid right up to the edge, with eyes).
     static func progress(_ value: Double) -> NSImage {
         let p = min(max(value, 0), 1)
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
@@ -44,8 +47,8 @@ enum MenuBarIcon {
     }
 
     /// One frame of "just updated": the full bar fades as a checkmark draws itself in the screen, then the
-    /// check fades as the mark's solid half comes back. Each value is 0…1.
-    static func updated(bar: Double, check: Double, checkOpacity: Double, half: Double) -> NSImage {
+    /// check fades as the mark's face comes back. Each value is 0…1.
+    static func updated(bar: Double, check: Double, checkOpacity: Double, face faceOpacity: Double) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             let outline = NSBezierPath(roundedRect: screen, xRadius: 3, yRadius: 3)
             outline.lineWidth = 1.5
@@ -74,12 +77,9 @@ enum MenuBarIcon {
                 NSColor.black.withAlphaComponent(checkOpacity).setStroke()
                 tick.stroke()
             }
-            if half > 0 {
-                NSGraphicsContext.saveGraphicsState()
-                NSBezierPath(rect: NSRect(x: 0, y: 0, width: screen.midX, height: 18)).addClip()
-                NSColor.black.withAlphaComponent(half).setFill()
-                outline.fill()
-                NSGraphicsContext.restoreGraphicsState()
+            if faceOpacity > 0 {
+                NSColor.black.withAlphaComponent(faceOpacity).setFill()
+                face.fill()
             }
             return true
         }

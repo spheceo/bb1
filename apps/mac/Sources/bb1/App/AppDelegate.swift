@@ -249,7 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
         celebration = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] timer in
             let t = Date().timeIntervalSince(start)
             button.image = MenuBarIcon.updated(bar: 1 - phase(t, 0.3, 0.6), check: phase(t, 0.6, 1.05),
-                                               checkOpacity: 1 - phase(t, 2.6, 3.0), half: phase(t, 2.7, 3.1))
+                                               checkOpacity: 1 - phase(t, 2.6, 3.0), face: phase(t, 2.7, 3.1))
             guard t >= 3.1 else { return }
             timer.invalidate()
             self?.celebration = nil

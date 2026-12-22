@@ -214,26 +214,18 @@ final class FlowView: NSView {
 
 /// Drawing helpers for the bb1 mark.
 enum ComputerArt {
-    /// The "Half" mark: a rounded screen outline with its left half solid (same proportions as the icon).
+    /// The mark: a solid screen with two eyes looking to the right, cut out so what's behind shows through
+    /// (same proportions as the icon).
     static func drawMark(in rect: NSRect, opacity: CGFloat) {
-        // One transparency layer, so the fill and outline don't double up where they overlap.
-        let cg = NSGraphicsContext.current!.cgContext
-        cg.saveGState()
-        cg.setAlpha(opacity)
-        cg.beginTransparencyLayer(auxiliaryInfo: nil)
-        defer { cg.endTransparencyLayer(); cg.restoreGState() }
-        let line = rect.width * 7.5 / 76
-        let r = rect.insetBy(dx: line / 2, dy: line / 2)
-        let path = NSBezierPath(roundedRect: r, xRadius: rect.width * 14 / 76, yRadius: rect.width * 14 / 76)
-        path.lineWidth = line
-        NSColor.white.setStroke()
-        NSColor.white.setFill()
-        path.stroke()
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: NSRect(x: rect.minX - line, y: rect.minY - line, width: rect.width / 2 + line, height: rect.height + 2 * line)).addClip()
+        let w = rect.width / 84, h = rect.height / 66
+        let path = NSBezierPath(roundedRect: rect, xRadius: 19 * w, yRadius: 19 * w)
+        for x: CGFloat in [33, 57] {
+            path.appendRoundedRect(NSRect(x: rect.minX + x * w, y: rect.maxY - 42 * h, width: 11 * w, height: 25 * h),
+                                   xRadius: 5.5 * w, yRadius: 5.5 * w)
+        }
+        path.windingRule = .evenOdd
+        NSColor.white.withAlphaComponent(opacity).setFill()
         path.fill()
-        path.stroke()
-        NSGraphicsContext.restoreGraphicsState()
     }
 }
 

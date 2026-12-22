@@ -1,6 +1,6 @@
 // Draws the DMG window background at 1x and 2x. Run: swift scripts/make-dmg-background.swift <out-dir>
 //
-// The window is the bb1 mark: left half light, right half graphite. bb1.app sits on the light half,
+// The window is split like two computers: left half light, right half graphite. bb1.app sits on the light half,
 // Applications on the dark half, and an arc carries you across the split (dark on light, white on dark).
 // Finder writes icon names in near-black over a background picture, so the Applications shortcut is
 // named " " (no visible name) and its name is drawn here in white instead.
@@ -37,7 +37,7 @@ func render(scale: CGFloat) -> Data {
     light.setFill(); leftHalf.fill()
     dark.setFill(); rightHalf.fill()
 
-    // The arc from bb1 to Applications, half ink and half white like the mark.
+    // The arc from bb1 to Applications, half ink and half white.
     let arc = NSBezierPath()
     arc.move(to: p(222, 168))
     arc.curve(to: p(412, 168), controlPoint1: p(270, 96), controlPoint2: p(364, 96))
