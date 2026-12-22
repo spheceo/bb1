@@ -136,16 +136,16 @@ h2 {
 
 .soften.top {
   top: 0;
-  height: 128px;
+  height: 100px;
   --towards: to top;
-  background: linear-gradient(180deg, rgba(9, 9, 10, 0.62), rgba(9, 9, 10, 0.3) 55px, rgba(9, 9, 10, 0));
+  background: linear-gradient(180deg, rgba(9, 9, 10, 0.5), rgba(9, 9, 10, 0.22) 50px, rgba(9, 9, 10, 0));
 }
 
 .soften.bottom {
   bottom: 0;
-  height: 340px;
+  height: 270px;
   --towards: to bottom;
-  background: linear-gradient(0deg, rgba(9, 9, 10, 0.94), rgba(9, 9, 10, 0.72) 130px, rgba(9, 9, 10, 0));
+  background: linear-gradient(0deg, rgba(9, 9, 10, 0.76), rgba(9, 9, 10, 0.5) 130px, rgba(9, 9, 10, 0));
 }
 
 .soften i {
@@ -158,22 +158,22 @@ h2 {
 }
 
 .soften i:nth-child(1) {
-  --blur: 2px;
+  --blur: 0.5px;
   --start: 0%;
 }
 
 .soften i:nth-child(2) {
-  --blur: 6px;
+  --blur: 1.5px;
   --start: 22%;
 }
 
 .soften i:nth-child(3) {
-  --blur: 14px;
+  --blur: 3px;
   --start: 42%;
 }
 
 .soften i:nth-child(4) {
-  --blur: 28px;
+  --blur: 5px;
   --start: 60%;
 }
 
@@ -454,6 +454,18 @@ header {
   max-width: 55%;
 }
 
+/* Readable on a white screen too, without darkening all of it. */
+.current,
+.thumb-name,
+.share-button {
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55);
+}
+
+.current .button,
+.current .menu {
+  text-shadow: none;
+}
+
 /* A new computer's name comes up as its screen slides in. */
 .current > * {
   animation: rise 0.5s var(--settle) backwards;
@@ -635,7 +647,7 @@ header {
   gap: 6px;
   margin-top: 9px;
   font-size: 12.5px;
-  color: var(--muted);
+  color: rgba(255, 255, 255, 0.72);
 }
 
 .thumb-name span:last-child {
@@ -1349,8 +1361,8 @@ header {
     height: 66px;
   }
   .soften.bottom {
-    height: 440px;
-    background: linear-gradient(0deg, rgba(9, 9, 10, 0.96) 60px, rgba(9, 9, 10, 0.8) 230px, rgba(9, 9, 10, 0));
+    height: 400px;
+    background: linear-gradient(0deg, rgba(9, 9, 10, 0.82) 60px, rgba(9, 9, 10, 0.6) 230px, rgba(9, 9, 10, 0));
   }
   .settings {
     grid-template-columns: 1fr;
