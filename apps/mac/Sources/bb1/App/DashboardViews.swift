@@ -348,11 +348,6 @@ final class UpdatePill: NSButton {
     }
 }
 
-extension String {
-    /// "Update to …" → "update to …", for use mid-sentence.
-    var lowercasedFirst: String { prefix(1).lowercased() + dropFirst() }
-}
-
 // MARK: - Your Macs
 
 /// One of your other Macs: its screen (live, or the last one seen), its name and how it's doing.

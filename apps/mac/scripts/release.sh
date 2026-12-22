@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Local development: scripts/release.sh builds into dist/ without publishing/notarizing.
-# Publish: --publish (nightly) or --release (stable, only when requested) pushes a tag;
+# Publish: --release (a version: bump VERSION and the changelog first) or --publish (a nightly) pushes a tag;
 # GitHub Actions then builds, signs, notarizes and publishes. --ci runs that packaging job.
 set -euo pipefail
 cd "${0:A:h:h}"

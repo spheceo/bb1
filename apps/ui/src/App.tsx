@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpCircle, Download, Gamepad2, Keyboard, Link2Off, MoreHorizontal, MousePointer2, Pencil, Plus, Settings as Gear, X } from "lucide-react";
+import { ArrowUpCircle, ArrowDown, Gamepad2, Keyboard, Link2Off, MoreHorizontal, MousePointer2, Pencil, Plus, Settings as Gear, X } from "lucide-react";
 import { onState, previewUrl, send } from "./bridge";
 import { Connecting, useAttempt } from "./Connecting";
 import { Dialog, Mark, Segmented, Toggle, useDismiss, usePresence } from "./controls";
@@ -224,7 +224,7 @@ function UpdateButton({ u }: { u: NonNullable<State["update"]> }) {
   const cmd = u.kind === "done" ? "dismissUpdate" : "update";
   return (
     <button className={`update ${u.kind}`} title={u.kind === "failed" ? "Try again" : title} onClick={() => send({ cmd })}>
-      {u.kind === "offer" && <Download size={14} />}
+      {u.kind === "offer" && <ArrowDown size={13} strokeWidth={2.6} />}
       {u.label}
     </button>
   );

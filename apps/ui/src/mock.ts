@@ -7,7 +7,7 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
   let s: State = {
     platform: "linux",
     me: "mandalorian",
-    build: "nightly-38",
+    build: "v0.0.1",
     tailscaleRunning: true,
     computers: [
       { name: "Siphesihle’s MacBook Air", address: "100.80.66.124", online: true, quiet: true, latencyMs: 7, previewVersion: 1 },
@@ -43,8 +43,8 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
     s.platform = platform;
     s.me = platform === "mac" ? "Siphesihle’s MacBook Air M4" : "PC";
     s.computers = s.computers.map((c, i) => ({ ...c, canForget: c.quiet, canUpdate: i === 0, canRename: platform === "mac", ...(platform === "mac" && c.online ? { routes: ["home", "tailscale"] as const, route: "tailscale" as const } : {}) }));
-    s.update = { kind: "offer", label: "Update to nightly-41", also: ["Siphesihle’s MacBook Air"] };
-    s.updateStatus = { text: "nightly-41 is ready", canCheck: true };
+    s.update = { kind: "offer", label: "Install Update", also: ["Siphesihle’s MacBook Air"] };
+    s.updateStatus = { text: "v0.0.2 is ready", canCheck: false };
     s.pairedCount = 2;
     s.mutedApps = [
       { id: "discord", name: "Discord", muted: true },

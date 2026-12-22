@@ -5,7 +5,7 @@
 //! ("bb1-0.0.0-build48.zip"); its Windows installer is "bb1-windows-…-setup.exe" in the same release.
 //! Macs update first (each downloads its own update when asked, over a quiet "update" connection),
 //! then this PC: the installer is downloaded, started (Windows asks for admin), and bb1 quits; the
-//! installer opens the new bb1 when it's done, which then says "Updated to …".
+//! installer opens the new bb1 when it's done, which then says "Updated".
 
 use crate::core::client::{SideChannel, Target};
 use crate::core::proto::Msg;
@@ -34,6 +34,14 @@ const fn parse_i64(s: &str) -> i64 {
         i += 1;
     }
     n
+}
+
+/// "0.0.1" when this was built from a release's tag (v0.0.1), as build.rs found it.
+const RELEASE: Option<&str> = option_env!("BB1_RELEASE_VERSION");
+
+/// This copy's own name: "v0.0.1" for a release, else "nightly-52".
+pub fn this_version() -> String {
+    RELEASE.map(|v| format!("v{v}")).unwrap_or_else(|| build_name(BUILD))
 }
 
 /// Nightly M is build M + 25 (see apps/mac/CHANGELOG.md).
@@ -116,10 +124,10 @@ impl Updater {
         if let Some(j) = std::fs::read(JustUpdated::path()).ok().and_then(|d| serde_json::from_slice::<JustUpdated>(&d).ok()) {
             let _ = std::fs::remove_file(JustUpdated::path());
             if BUILD >= j.to {
-                logi!("update: updated from {} to {}", build_name(j.from), build_name(BUILD));
+                logi!("update: updated from {} to {}", build_name(j.from), this_version());
                 u.state.lock().unwrap().just_updated = Some(j);
             } else {
-                logi!("update: the installer didn't finish (still {})", build_name(BUILD));
+                logi!("update: the installer didn't finish (still {})", this_version());
                 u.state.lock().unwrap().phase = Some(Phase::Failed("The update didn't install. Try again.".into()));
             }
         }
@@ -172,7 +180,7 @@ impl Updater {
         self.state.lock().unwrap().latest.clone()
     }
 
-    /// The "Updated to …" pill has been seen.
+    /// The "Updated" pill has been seen.
     pub fn dismiss_done(&self) {
         self.state.lock().unwrap().just_updated = None;
         (self.changed)();
@@ -196,13 +204,13 @@ impl Updater {
             }
         }
         if let Some(r) = newer {
-            return Pill::Offer { label: format!("Update to {}", r.short_name), also: behind.to_vec() };
+            return Pill::Offer { label: "Install Update".into(), also: behind.to_vec() };
         }
-        if let Some(r) = s.latest.as_ref().filter(|_| !behind.is_empty()) {
-            return Pill::Offer { label: format!("Update {} to {}", list(behind), r.short_name), also: Vec::new() };
+        if s.latest.is_some() && !behind.is_empty() {
+            return Pill::Offer { label: format!("Update {}", list(behind)), also: Vec::new() };
         }
-        if let Some(j) = &s.just_updated {
-            return Pill::Done(format!("Updated to {}", build_name(j.to)));
+        if s.just_updated.is_some() {
+            return Pill::Done("Updated".into());
         }
         Pill::Hidden
     }
@@ -485,9 +493,10 @@ pub fn parse(json: &[u8]) -> Result<Vec<Release>, String> {
         .collect())
 }
 
-/// The newest release on this channel (None if there's none yet).
+/// The newest build on this channel (None if there's none yet): Stable has releases only, Nightly has
+/// whatever is newest.
 pub fn newest(all: &[Release], nightly: bool) -> Option<Release> {
-    all.iter().filter(|r| r.nightly == nightly).max_by_key(|r| r.build).cloned()
+    all.iter().filter(|r| nightly || !r.nightly).max_by_key(|r| r.build).cloned()
 }
 
 /// "bb1-0.0.1-build12.zip" or "bb1-v0.0.1-build12.zip" → 12
@@ -521,6 +530,15 @@ mod tests {
         let n = newest(&all, true).unwrap();
         assert_eq!((n.build, n.short_name.as_str(), n.size), (48, "nightly-23", 1105614));
         assert_eq!(newest(&all, false), None);
+        // A release reaches both channels; a later nightly only Nightly.
+        let release = Release { build: 52, nightly: false, short_name: "v0.0.1".into(), ..n.clone() };
+        let later = Release { build: 53, short_name: "nightly-28".into(), ..n.clone() };
+        let all = [n, release];
+        assert_eq!(newest(&all, true).unwrap().build, 52);
+        assert_eq!(newest(&all, false).unwrap().build, 52);
+        let all = [all[0].clone(), all[1].clone(), later];
+        assert_eq!(newest(&all, true).unwrap().build, 53);
+        assert_eq!(newest(&all, false).unwrap().build, 52);
         assert_eq!(build_name(48), "nightly-23");
         assert_eq!(list(&["A".into(), "B".into(), "C".into()]), "A, B and C");
     }

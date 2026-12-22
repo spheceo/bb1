@@ -395,7 +395,7 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
     private func stateJSON() -> String? {
         guard let dashboard, let app = dashboard.delegate else { return nil }
         let s = app.settings
-        let build = BB1.isRelease ? "v\(BB1.version)" : (BB1.build == 0 ? "dev" : BB1.buildName(BB1.build))
+        let build = BB1.shortName
         let computers: [[String: Any]] = dashboard.directory.entries.map { self.computer($0) }
         var state: [String: Any] = [
             "platform": "mac",
@@ -514,19 +514,19 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
         }
         if let r = updater.latest, r.build > BB1.build {
             if case .failed = updater.state { return ["kind": "failed", "label": "Update failed · Try again"] }
-            var pill: [String: Any] = ["kind": "offer", "label": "Update to \(r.shortName)"]
+            var pill: [String: Any] = ["kind": "offer", "label": "Install Update"]
             let behind = dashboard.hostsBehind(r).map { MacNames.display($0.label) }
             if !behind.isEmpty { pill["also"] = behind }
             return pill
         }
-        if let u = updater.justUpdated {
+        if updater.justUpdated != nil {
             dismissDoneLater()
-            return ["kind": "done", "label": "Updated to \(BB1.isRelease ? "v\(BB1.version)" : BB1.buildName(u.to))"]
+            return ["kind": "done", "label": "Updated"]
         }
         return nil
     }
 
-    /// "Updated to …" stays a few seconds once you can see it, then goes (as ComputersPage.fadeOutDonePill).
+    /// "Updated" stays a few seconds once you can see it, then goes (as ComputersPage.fadeOutDonePill).
     private func dismissDoneLater() {
         guard !doneDismissScheduled, dashboard?.window.isVisible == true else { return }
         doneDismissScheduled = true

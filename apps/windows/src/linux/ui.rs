@@ -321,7 +321,7 @@ fn state(model: &Shared, directory: &Directory, frame: Value) -> Value {
         "platform": "linux",
         "frame": frame,
         "me": m.me,
-        "build": crate::core::updater::build_name(crate::core::updater::BUILD),
+        "build": crate::core::updater::this_version(),
         "tailscaleRunning": directory.tailscale_running(),
         "computers": computers,
         "stream": m.stream.as_ref().map(|st| json!({

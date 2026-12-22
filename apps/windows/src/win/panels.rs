@@ -212,7 +212,7 @@ pub fn settings_page(g: &mut Gfx, x: f32, top: f32, w: f32, acts: &mut Acts, hov
     // Updates
     heading(g, &mut y, "Updates", "New builds arrive inside the app (the pill at the top of Your Macs).");
     card(g, y, 1);
-    label(g, y, "Nightly builds", if s.nightly { "Every new build, as it's made." } else { "Releases only." });
+    label(g, y, "Nightly builds", if s.nightly { "Releases, and test builds in between." } else { "Releases only." });
     let act = Act::Nightly(!s.nightly);
     let r = switch(g, x + w - 20.0, y + ROW / 2.0, s.nightly, hovered(hover, &act));
     acts.push((r, act));
@@ -222,7 +222,7 @@ pub fn settings_page(g: &mut Gfx, x: f32, top: f32, w: f32, acts: &mut Acts, hov
     heading(g, &mut y, "Help", "For when something isn't right.");
     card(g, y, 1);
     let build = crate::core::updater::BUILD;
-    label(g, y, "Logs", &format!("bb1 {} (build {build}). Your other devices on Tailscale can read them too.", crate::core::updater::build_name(build)));
+    label(g, y, "Logs", &format!("bb1 {} (build {build}). Your other devices on Tailscale can read them too.", crate::core::updater::this_version()));
     let act = Act::OpenLogs;
     let r = g.pill("Open folder", x + w - 20.0, y + ROW / 2.0, false, hovered(hover, &act), true);
     acts.push((r, act));

@@ -54,7 +54,7 @@ jobs:
         run: |
           nsis="/c/Program Files (x86)/NSIS"
           [[ -x "$nsis/makensis.exe" ]] || choco install nsis -y --no-progress
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          version=$(tr -d '[:space:]' < ../mac/VERSION)
           "$nsis/makensis.exe" -V2 -DVERSION="$version" -DBUILD="$(git rev-list --count HEAD)" \
             -DEXE="$(cygpath -w "$PWD/target/release/bb1.exe")" \
             -DSDL="$(cygpath -w "$PWD/target/release/SDL3.dll")" \

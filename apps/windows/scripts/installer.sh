@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 target=x86_64-pc-windows-gnu
 cargo build --release --locked --target $target --bin bb1
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+version=$(tr -d '[:space:]' < ../mac/VERSION)
 build=$(git rev-list --count HEAD)
 out=target/$target/release/bb1-setup.exe
 

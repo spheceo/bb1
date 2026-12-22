@@ -189,9 +189,14 @@ function AppTab({ state }: { state: State }) {
               Check now
             </button>
           )}
+          {state.update?.kind === "offer" && !state.updateStatus?.canCheck && (
+            <button className="button small" onClick={() => send({ cmd: "update" })}>
+              Install
+            </button>
+          )}
         </Row>
         {state.platform !== "linux" && (
-          <Row title="Channel" detail={s.nightly ? "Every nightly, as soon as it's out" : "Releases only"}>
+          <Row title="Channel" detail={s.nightly ? "Releases, and test builds in between" : "Releases only"}>
             <Segmented<"stable" | "nightly">
               value={s.nightly ? "nightly" : "stable"}
               options={[

@@ -436,10 +436,10 @@ fn state() -> Option<Value> {
             json!({ "kind": "failed", "label": "Couldn't update · try again" })
         }
     };
-    let update_status = match updater.latest() {
-        Some(r) if r.build > crate::core::updater::BUILD => format!("{} is ready", r.short_name),
-        Some(_) => "Up to date".to_string(),
-        None => "Checks every few minutes".to_string(),
+    let (update_status, can_check) = match updater.latest() {
+        Some(r) if r.build > crate::core::updater::BUILD => (format!("{} is ready", r.short_name), false),
+        Some(_) => ("Up to date".to_string(), true),
+        None => ("Checks every few minutes".to_string(), true),
     };
     let sharing_state = if tray::is_sharing() {
         "on"
@@ -475,7 +475,7 @@ fn state() -> Option<Value> {
             "edges": ["top", "topLeft", "topRight"],
         },
         "me": store::device_name(),
-        "build": crate::core::updater::build_name(crate::core::updater::BUILD),
+        "build": crate::core::updater::this_version(),
         "tailscaleRunning": dir.tailscale_running(),
         "computers": computers,
         "stream": stream,
@@ -498,7 +498,7 @@ fn state() -> Option<Value> {
         },
         "logDir": store::log_dir().display().to_string(),
         "update": pill,
-        "updateStatus": { "text": update_status, "canCheck": true },
+        "updateStatus": { "text": update_status, "canCheck": can_check },
         "pairedCount": crate::core::host::paired_device_count(),
         "mutedApps": muted,
         "controllerDriver": { "state": driver_state, "error": driver_error },

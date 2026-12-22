@@ -14,12 +14,12 @@ pub fn main() {
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let has = |name: &str| args.iter().any(|a| a == name);
     if has("--version") {
-        println!("bb1 {}", crate::core::updater::build_name(crate::core::updater::BUILD));
+        println!("bb1 {}", crate::core::updater::this_version());
         return;
     }
     if has("--host") {
         crate::core::log::setup(store::log_dir(), "host");
-        logi!("bb1 {} (Linux) sharing from the terminal", crate::core::updater::build_name(crate::core::updater::BUILD));
+        logi!("bb1 {} (Linux) sharing from the terminal", crate::core::updater::this_version());
         host_headless(has("--synthetic"));
     } else if let Some(address) = arg("--stream") {
         crate::core::log::setup(store::log_dir(), "client");
@@ -27,7 +27,7 @@ pub fn main() {
         crate::linux::stream::run(&address, &label);
     } else {
         crate::core::log::setup(store::log_dir(), "client");
-        logi!("bb1 {} (Linux)", crate::core::updater::build_name(crate::core::updater::BUILD));
+        logi!("bb1 {} (Linux)", crate::core::updater::this_version());
         crate::linux::ui::run();
     }
 }

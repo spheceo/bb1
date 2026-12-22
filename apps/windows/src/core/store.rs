@@ -191,7 +191,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { modifier_layout: "standard".into(), sound: true, clipboard: true, last_address: None, wheel_lines: 3.0, nightly: true, sharing: false, told_about_tray: false,
+        Settings { modifier_layout: "standard".into(), sound: true, clipboard: true, last_address: None, wheel_lines: 3.0, nightly: false, sharing: false, told_about_tray: false,
                    muted_apps: vec!["discord".into()], allow_tailscale: true, allow_pairing: true }
     }
 }

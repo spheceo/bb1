@@ -69,7 +69,7 @@ export interface Settings {
   nightly: boolean;
 }
 
-/** The update button at the top: "Update to nightly-41", "Updating · 40%", "Updated to …". */
+/** The update button at the top: "Install Update", "Updating · 40%", "Updated". The version is in Settings. */
 export interface UpdatePill {
   kind: "offer" | "busy" | "done" | "failed";
   label: string;
@@ -107,7 +107,7 @@ export interface State {
   frame?: Frame;
   /** This computer's name. */
   me: string;
-  /** "nightly-38" */
+  /** "v0.0.1", "nightly-38" */
   build: string;
   tailscaleRunning: boolean;
   computers: Computer[];
@@ -118,7 +118,7 @@ export interface State {
   settings: Settings;
   logDir: string;
   update?: UpdatePill;
-  /** Settings → Updates: "Up to date", "nightly-41 is ready", … */
+  /** Settings → Updates: "Up to date", "v0.0.2 is ready", … */
   updateStatus?: { text: string; canCheck: boolean };
   /** Computers that sign in here without a code (Settings → Forget all). */
   pairedCount?: number;

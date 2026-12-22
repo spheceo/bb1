@@ -77,7 +77,7 @@ swift run bb1 client    # from a terminal on the client Mac
 
 macOS attributes permissions to the terminal app here, so grant Screen Recording and Accessibility to the terminal once.
 
-**Updates:** once installed, bb1 updates itself from GitHub releases (see [decision 0005](decisions/0005-self-update.md)). `scripts/release.sh --publish` publishes a nightly (`bb1 nightly-<N>`); the app offers it as an update, and the client can update the host too.
+**Updates:** once installed, bb1 updates itself from GitHub releases (see [decision 0005](decisions/0005-self-update.md)). `scripts/release.sh --release` publishes a version (`bb1 v<VERSION>`); the app offers it as an update, and the client can update the host too.
 
 **Daily use:**
 
@@ -100,8 +100,8 @@ The public repository uses a standard Apple Silicon `macos-26` runner. Routine b
 
 - **Local development package:** `scripts/release.sh` makes a signed `.app`, `.dmg`, and update `.zip` in `build/` and `dist/`, without publishing or notarizing. For an explicit local notarization check: `BB1_NOTARIZE=1 scripts/release.sh`.
 - **Test the full GitHub pipeline:** Actions → Release → Run workflow (or `gh workflow run release.yml`). By default it signs and notarizes, verifies Gatekeeper and stapled tickets, and keeps the files as seven-day Actions artifacts. It never creates a release. Untick notarization only to diagnose compilation/packaging while Apple is slow; those files are not publishable.
-- **Publish a nightly:** commit changes and the changelog on `main`, then `scripts/release.sh --publish`. This pushes main and its `nightly-N` tag. GitHub builds and publishes the DMG and updater ZIP together. It no longer compiles on the local Mac.
-- **Publish a stable version:** only at the owner's request, bump `VERSION`, add its `## v<VERSION>` changelog entry, commit, then `scripts/release.sh --release`. GitHub stamps `BB1Release` and publishes the normal latest release.
+- **Publish a nightly** (only to try something out on the Nightly channel): commit changes and the changelog on `main`, then `scripts/release.sh --publish`. This pushes main and its `nightly-N` tag. GitHub builds and publishes the DMG and updater ZIP together. It no longer compiles on the local Mac.
+- **Publish a version (the normal way to ship):** bump the last digit of `VERSION` (a bigger bump only at the owner's request), add its `## v<VERSION>` changelog entry, commit, then `scripts/release.sh --release`. GitHub stamps `BB1Release` and publishes the normal latest release.
 - **Failure:** a failed build, signature, notarization, or verification publishes nothing. If an upload fails, the release stays a draft. Fix the problem and rerun as appropriate; already public releases are never overwritten. Notarization submission IDs and results are retained separately even on failure.
 
 The workflow fetches full history so the commit count and existing updater filenames remain unchanged. The ZIP always has `bb1.app` at its top level; nightly ZIPs remain `bb1-<VERSION>-build<N>.zip`, and stable ZIPs remain `bb1-v<VERSION>-build<N>.zip`. Nightly number = build count − 25. Nightlies remain pre-releases and do not replace the latest stable release.

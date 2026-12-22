@@ -178,10 +178,10 @@ pub fn run() {
     crate::core::log::setup(store::log_dir(), "client");
     let build = crate::core::updater::BUILD;
     logi!("bb1 for Windows {} ({}, build {build}) starting on {} from {}", env!("CARGO_PKG_VERSION"),
-          crate::core::updater::build_name(build), store::device_name(),
+          crate::core::updater::this_version(), store::device_name(),
           std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default());
     crate::core::logserve::start(store::log_dir(), format!(
-        "bb1 for Windows (client), {} (build {build}), on {}", crate::core::updater::build_name(build), store::device_name()));
+        "bb1 for Windows (client), {} (build {build}), on {}", crate::core::updater::this_version(), store::device_name()));
     std::panic::set_hook(Box::new(|info| {
         logi!("CRASH: {info}");
     }));

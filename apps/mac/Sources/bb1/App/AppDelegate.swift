@@ -29,8 +29,8 @@ struct AppSettings: Codable {
     var allowPairing = true
     /// Share this Mac (run the host). nil = decide from the older `mode` setting.
     var hosting: Bool?
-    /// Update channel: true = Nightly (GitHub pre-releases only), false = Stable (releases only).
-    var nightly = true
+    /// Update channel: true = Nightly (whatever is newest, GitHub pre-releases included), false = Stable (releases only).
+    var nightly = false
     /// Host: bundle ids of apps whose sound isn't shared (see SoundApps). Their windows still are.
     var mutedApps = SoundApps.mutedByDefault
 
@@ -51,7 +51,7 @@ struct AppSettings: Codable {
         allowTailscale = try c.decodeIfPresent(Bool.self, forKey: .allowTailscale) ?? true
         allowPairing = try c.decodeIfPresent(Bool.self, forKey: .allowPairing) ?? true
         hosting = try c.decodeIfPresent(Bool.self, forKey: .hosting)
-        nightly = try c.decodeIfPresent(Bool.self, forKey: .nightly) ?? true
+        nightly = try c.decodeIfPresent(Bool.self, forKey: .nightly) ?? false
         mutedApps = (try? c.decodeIfPresent([String].self, forKey: .mutedApps)) ?? SoundApps.mutedByDefault
     }
 
@@ -303,14 +303,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
         let open = action("Open bb1", "macwindow", #selector(openDashboard))
         open.attributedTitle = NSAttributedString(string: "Open bb1", attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
         switch Updater.shared.state {
-        case .available(let r) where dashboard.updatingHosts.isEmpty:
-            action("Update to \(r.title.lowercasedFirst)", "arrow.down.circle", #selector(updateFromMenu))
-        case .downloading(let r, let p):
-            info("Updating to \(r.shortName) · \(Int(p * 100))%")
-        case .installing(let r), .restarting(let r):
-            info("Installing \(r.shortName)…")
+        case .available where dashboard.updatingHosts.isEmpty:
+            action("Install Update", "arrow.down.circle", #selector(updateFromMenu))
+        case .downloading(_, let p):
+            info("Updating · \(Int(p * 100))%")
+        case .installing, .restarting:
+            info("Installing…")
         default:
-            if let r = dashboard.pendingRelease { info("Updating your other computers to \(r.shortName)…") }
+            if dashboard.pendingRelease != nil { info("Updating your other computers…") }
         }
         menu.addItem(.separator())
         // Sharing and connection status only when there's something to say (Open bb1 covers connecting).

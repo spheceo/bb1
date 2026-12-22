@@ -1,11 +1,14 @@
 # Changelog
 
-Version numbers only change the last digit, and only when the owner says to make a proper release.
-Everything in between is a nightly: a GitHub pre-release `bb1 nightly-<M>` (tag `nightly-<M>`, M = build − 25),
-offered in the app on the Nightly channel (Settings → Updates). Up to build 25 they were called test builds (tag `build-<N>`).
+From v0.0.1 on, every update is a version: v0.0.1, v0.0.2, … Only the last digit changes, unless the owner calls for a
+bigger release. Before that, updates were nightlies: GitHub pre-releases `bb1 nightly-<M>` (tag `nightly-<M>`, M = build − 25),
+and up to build 25 test builds (tag `build-<N>`). A nightly can still be made to try something out; it reaches only the Nightly
+channel (Settings → App → Updates).
 
-## Nightlies since v0.0.0
+## v0.0.1 — 2026-12-22
 
+- **Updates are versions now:** v0.0.1, then v0.0.2, instead of a nightly each time. The Nightly channel gets them too (it used to get nightlies only, so it would have missed every release); Stable, now the default for a new install, gets nothing but versions. bb1 on Windows and Linux knows its version (it only knew nightly numbers), and Windows lists the same version under Installed apps.
+- **"Install Update":** the update button at the top just says that, with a new look, and "Updated" when it's done. Which version you have and which one is ready are in Settings → App, with an Install button there too.
 - **A lighter blur in bb1's window:** the top and bottom of the other computer's screen were blurred and darkened so much that nothing showed through. It's now a light blur over a shorter stretch, so you can still make out what's there.
 - **Connecting has a face:** instead of a black window with "Connecting…", bb1's own window goes out of focus and the face from the logo looks around for the other computer. When it's found, that computer's screen opens out of the face and the stream takes over. The pairing code is typed there too (the face reads along), and if it doesn't work out the face nods off, with the reason and Try again. The stream's window only comes up once there's something to show. If a stream drops, a Mac shows the same face over the last picture while it reconnects.
 - **No title bar:** the other computer's screen reaches the very top of bb1's window and blurs away gradually towards the edge, on every system; drag the window by its top. Windows and Linux draw their own window buttons (none on tiling desktops, which don't use them). The stream's title bar is dark on a Mac in light mode too (it was white).

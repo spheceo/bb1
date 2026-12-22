@@ -479,11 +479,11 @@ final class ComputersPage: NSView {
             }
             let behind = dashboard.hostsBehind(r).map(\.label)
             let also = behind.isEmpty ? "" : " Also updates \(ComputersPage.list(behind))."
-            pill.show(.offer, "Update to \(r.shortName)", tooltip: "You have \(BB1.displayName).\(also)")
+            pill.show(.offer, "Install Update", tooltip: "\(r.title) is ready. You have \(BB1.shortName).\(also)")
             return
         }
-        if let u = updater.justUpdated {
-            pill.show(.done, "Updated to \(BB1.isRelease ? "v\(BB1.version)" : BB1.buildName(u.to))", tooltip: "Updated from \(BB1.buildName(u.from)).")
+        if updater.justUpdated != nil {
+            pill.show(.done, "Updated", tooltip: "This is \(BB1.displayName) now.")
             fadeOutDonePill()
             return
         }
@@ -492,7 +492,7 @@ final class ComputersPage: NSView {
 
     private var doneFadeScheduled = false
 
-    /// "Updated to build N" stays for a few seconds once you can see it, then fades away.
+    /// "Updated" stays for a few seconds once you can see it, then fades away.
     private func fadeOutDonePill() {
         guard !doneFadeScheduled, window?.isVisible == true else { return }
         doneFadeScheduled = true
@@ -539,7 +539,7 @@ final class ComputersPage: NSView {
         case .installing?: status = "Installing update…"; progress = 1
         case .restarting?: status = "Restarting…"; progress = 1
         case .waiting?: status = "Starting up…"; progress = 1
-        case .done(let build)?: status = "Updated to \(BB1.buildName(build))"
+        case .done?: status = "Updated"
         case .failed(let why)?: status = "Update didn't finish"; live = false; tooltip = why
         case nil:
             if !e.online {
@@ -553,7 +553,7 @@ final class ComputersPage: NSView {
                 status = build == 0 ? "Online · old bb1, update it there" : "Online · update to see its screen"
                 tooltip = build == 0
                     ? "\(e.name) runs a bb1 from before updates. Install the latest bb1 on it once; after that it updates from here."
-                    : "\(e.name) has \(BB1.buildName(build)). Update it to see its screen here."
+                    : "\(e.name) has an older bb1. Update it to see its screen here."
             } else {
                 status = "Online"
             }
@@ -563,7 +563,7 @@ final class ComputersPage: NSView {
         if !updating, e.online, let latest = Updater.shared.latest, let target,
            let build = HostUpdates.shared.builds[e.name], build < latest.build, HostUpdates.canUpdate(target, build: build) {
             badge = phase == nil ? "Update" : "Retry update"
-            tooltip = tooltip ?? "\(e.name) has \(BB1.buildName(build)). Update it to \(latest.title.lowercasedFirst)."
+            tooltip = tooltip ?? "\(e.name) has an older bb1. Update it to \(latest.shortName)."
         }
         return MacTile.Model(name: MacNames.display(e.name), status: status, live: live, image: preview?.image, dim: !e.online,
                              action: e.online && target != nil && !updating ? (pairing ? "Pair" : "Connect") : nil,
@@ -865,7 +865,7 @@ final class SettingsPage: NSView {
                                       target: self, action: #selector(channelChanged(_:)))
         section("Updates", "New builds arrive inside the app.", [
             row(BB1.displayName, status, control),
-            row("Channel", s.nightly ? "Every nightly, as soon as it's out" : "Releases only", channel),
+            row("Channel", s.nightly ? "Releases, and test builds in between" : "Releases only", channel),
         ])
 
         // Help
