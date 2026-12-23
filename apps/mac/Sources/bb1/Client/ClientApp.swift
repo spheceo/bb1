@@ -12,6 +12,8 @@ struct ClientOptions {
     var seconds: Double = 10
     /// --headless: ask the host to share this screen (an id from its list) once it has listed them.
     var screen: String?
+    /// --headless: send a steady tone as this Mac's microphone.
+    var micTone = false
 
     static let usage = """
     usage: bb1 client [--host ADDRESS[:PORT] [--fallback ADDRESS[:PORT]]] [--key KEY | --tailscale | --pair] [--headless [--seconds N] [--screen ID]]
@@ -22,6 +24,7 @@ struct ClientOptions {
       --pair           pair with a 6-digit code (asked in the terminal with --headless)
       --headless       no window: decode and print stats, then exit (for testing)
       --seconds N      how long --headless runs (default 10)
+      --mic-tone       with --headless: send a test tone as this Mac's microphone (`bb1 mic listen` on the host hears it)
       --screen ID      with --headless: ask the host to share that screen (ids are printed as "displays:")
     """
 
@@ -43,6 +46,7 @@ struct ClientOptions {
             case "--headless": o.headless = true
             case "--seconds": o.seconds = Double(next()) ?? 10
             case "--screen": o.screen = next()
+            case "--mic-tone": o.micTone = true
             case "-h", "--help": print(usage); exit(0)
             default:
                 if args[i].hasPrefix("-psn") || args[i].hasPrefix("-NS") { i += 1; continue }
@@ -300,8 +304,13 @@ final class HeadlessClient {
     private let screen: String?
     private var askedForScreen = false
 
-    init(target: ClientTarget, seconds: Double, screen: String? = nil) {
+    init(target: ClientTarget, seconds: Double, screen: String? = nil, micTone: Bool = false) {
         connection = ClientConnection(target: target)
+        if micTone {
+            connection.mic.useTone = true
+            connection.onMic = { print("mic: \($0)") }
+            connection.setMic(true)
+        }
         self.seconds = seconds
         self.screen = screen
     }

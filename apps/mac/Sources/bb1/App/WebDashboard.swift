@@ -86,7 +86,7 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
         webView.unregisterDraggedTypes()
         // Safari's Web Inspector, for copies built from source.
         if BB1.build == 0 { webView.isInspectable = true }
-        for name in [Updater.changed, HostUpdates.changed, HostPreviews.changed] {
+        for name in [Updater.changed, HostUpdates.changed, HostPreviews.changed, MicDriver.changed] {
             NotificationCenter.default.addObserver(self, selector: #selector(somethingChanged), name: name, object: nil)
         }
     }
@@ -333,6 +333,10 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
             app.updateSettings { $0.mutedApps = ids }
         case "fixPermission":
             if str("which") == "screenRecording" { Permissions.fixScreenRecording() } else { Permissions.fixAccessibility() }
+        case "installMic":
+            MicDriver.install()
+        case "removeMic":
+            MicDriver.remove()
         case "setApp":
             guard let a = c["app"] as? [String: Any] else { break }
             if let on = a["openAtLogin"] as? Bool { app.setStartsAtLogin(on) }
@@ -419,6 +423,11 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
         ]
         if let lastEnded { state["lastEnded"] = lastEnded }
         if let pill = updatePill() { state["update"] = pill }
+        if let mic = MicDriver.status {
+            var m: [String: Any] = ["state": mic.state]
+            if let error = mic.error { m["error"] = error }
+            state["mic"] = m
+        }
         if app.isHosting {
             var permissions: [String: Any] = ["screenRecording": Permissions.screenRecording, "accessibility": Permissions.accessibility,
                                               "accessibilityName": Permissions.controlName]

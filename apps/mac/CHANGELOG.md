@@ -5,6 +5,10 @@ bigger release. Before that, updates were nightlies: GitHub pre-releases `bb1 ni
 and up to build 25 test builds (tag `build-<N>`). A nightly can still be made to try something out; it reaches only the Nightly
 channel (Settings → App → Updates).
 
+## Next version (on the Nightly channel now)
+
+- **Your mic works on the other Mac:** turn on the microphone button at the top right of a stream, and apps on the Mac you're connected to can hear you: dictation, calls, voice notes. On that Mac, open bb1's Settings → Sharing → Microphone and click Add once (it asks for the Mac's password), then pick "bb1 mic" in the app you want to talk to. It's off until you turn it on, and bb1 remembers your choice for each computer. Both Macs need this version. Not on Windows and Linux yet.
+
 ## v0.0.2 — 2026-12-22
 
 - **Signing in with Tailscale works without its command-line tool:** on a Mac where only Tailscale's app was installed, bb1 couldn't ask it who was connecting, and turned away your own computers with "that device isn't this Mac's Tailscale account". Tailscale's program opens as the app unless it's told to be the command-line tool; bb1 now tells it.

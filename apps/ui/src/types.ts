@@ -126,6 +126,8 @@ export interface State {
   mutedApps?: MutedApp[];
   /** Windows: the ViGEmBus driver friends' controllers need. */
   controllerDriver?: { state: "ready" | "missing" | "downloading" | "installing" | "failed"; error?: string };
+  /** Mac: "bb1 mic", which apps here record from when a connected computer shares its microphone. */
+  mic?: { state: "ready" | "missing" | "outdated" | "installing" | "failed"; error?: string };
   /** Mac: what sharing needs from System Settings. */
   permissions?: {
     screenRecording: boolean;
@@ -174,5 +176,8 @@ export type Command =
   | { cmd: "forgetPaired" }
   | { cmd: "setMuted"; id: string; muted: boolean }
   | { cmd: "installControllerDriver" }
+  /** Asks for the admin password. Also how an outdated one is replaced. */
+  | { cmd: "installMic" }
+  | { cmd: "removeMic" }
   | { cmd: "fixPermission"; which: "screenRecording" | "accessibility" }
   | { cmd: "setApp"; app: Partial<NonNullable<State["app"]>> };

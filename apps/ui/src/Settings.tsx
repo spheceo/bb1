@@ -93,6 +93,7 @@ function SharingTab({ state, setSharing, onForgetAll }: { state: State; setShari
           </Row>
         )}
         {state.controllerDriver && <ControllerRow d={state.controllerDriver} />}
+        {state.mic && <MicRow mic={state.mic} />}
         {state.sharing.addresses && <Row title="Addresses" detail={state.sharing.addresses} />}
       </Section>
       <Section title="Who can connect">
@@ -231,6 +232,33 @@ function ControllerRow({ d }: { d: NonNullable<State["controllerDriver"]> }) {
       {(d.state === "missing" || d.state === "failed") && (
         <button className="button small" onClick={() => send({ cmd: "installControllerDriver" })}>
           {d.state === "missing" ? "Install driver" : "Try again"}
+        </button>
+      )}
+    </Row>
+  );
+}
+
+function MicRow({ mic }: { mic: NonNullable<State["mic"]> }) {
+  const detail =
+    mic.state === "failed"
+      ? mic.error
+      : mic.state === "ready"
+        ? "Pick “bb1 mic” in an app here to use the mic of whoever is connected"
+        : mic.state === "outdated"
+          ? "There’s a newer bb1 mic"
+          : "Use the mic of the computer you connect from. Adds “bb1 mic” to this Mac, and asks for its password";
+  const install = { missing: "Add", outdated: "Update", failed: "Try again" }[mic.state as string];
+  return (
+    <Row title="Microphone" detail={detail}>
+      {mic.state === "installing" && <span className="muted small-text">One moment…</span>}
+      {install && (
+        <button className="button small" onClick={() => send({ cmd: "installMic" })}>
+          {install}
+        </button>
+      )}
+      {mic.state === "ready" && (
+        <button className="button quiet small" onClick={() => send({ cmd: "removeMic" })}>
+          Remove
         </button>
       )}
     </Row>

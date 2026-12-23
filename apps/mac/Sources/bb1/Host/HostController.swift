@@ -279,6 +279,10 @@ final class HostController {
     private let clipboard = ClipboardSync()
     private let audio = AudioChunker()
     private let cursorWatcher = CursorWatcher()
+    /// The viewer whose microphone plays into bb1 mic (host queue): one at a time, whoever turned it on last.
+    private weak var micSession: HostSession?
+    private let micPlayer = MicPlayer()
+    private var micDriverObserver: NSObjectProtocol?
     private var input = (moves: 0, clicks: 0, keys: 0, scrolls: 0)
     private var statsBaseline = (captured: UInt64(0), encoded: UInt64(0), keyframes: UInt64(0))
     private var lastWatchdogUs: UInt64 = 0
@@ -386,6 +390,15 @@ final class HostController {
         refreshDisplayNames()
         watchDisplayChanges()
         watchSignals()
+        // Installed or removed in Settings while someone's connected: tell them.
+        micDriverObserver = NotificationCenter.default.addObserver(forName: MicDriver.changed, object: nil, queue: nil) { [weak self] _ in
+            guard let self else { return }
+            self.queue.async {
+                let state = self.micState()
+                if self.micSession != nil, state.state == "missing" { self.stopMic("bb1 mic was removed") }
+                for s in self.sessions where s !== self.micSession { s.control.send(.mic(state)) }
+            }
+        }
     }
 
     private var permissionTimer: DispatchSourceTimer?
@@ -673,6 +686,7 @@ final class HostController {
             self.handle(message, from: s)
         }
         channel.send(.welcome(hostName: hostName))
+        channel.send(.mic(micState()))
         // Its screens (after welcome, like the Windows host). Sent to everyone if they changed.
         if !publishDisplays(), let d = lastDisplays { channel.send(.displays(d)) }
         Log.info("host: \(channel.peerName) signed in via \(channel.authMode)")
@@ -822,6 +836,7 @@ final class HostController {
         Log.info("host: session \(s.id) with \(s.name) ended: \(reason)")
         sessions.removeAll { $0 === s }
         live.with { $0 = sessions }
+        if micSession === s { stopMic("\(s.name) left") }
         if let bye {
             s.control.send(.bye(bye))
             queue.asyncAfter(deadline: .now() + 0.2) { s.close() }
@@ -935,6 +950,8 @@ final class HostController {
             Log.local("[\(s.name)] \(line)")
         case .clipboard(let c):
             clipboard.apply(c)
+        case .setMic(let on):
+            setMic(on, from: s)
         case .setAudio(let on):
             Log.info("host: sound \(on ? "on" : "off") (client's choice)")
             s.audioEnabled.with { $0 = on }
@@ -942,6 +959,39 @@ final class HostController {
         default:
             break
         }
+    }
+
+    // MARK: The viewer's microphone
+
+    private func micState() -> MicMsg { MicMsg(state: MicDriver.isUsable ? "ready" : "missing") }
+
+    private func setMic(_ on: Bool, from s: HostSession) {
+        guard on else {
+            if micSession === s { stopMic("\(s.name) turned it off") }
+            return
+        }
+        guard MicDriver.isUsable else { s.control.send(.mic(MicMsg(state: "missing"))); return }
+        if let other = micSession, other !== s { other.control.send(.mic(MicMsg(state: "taken", detail: s.name))) }
+        micSession = s
+        Log.info("host: \(s.name)'s microphone goes to bb1 mic")
+        micPlayer.start { [weak self, weak s] problem in
+            guard let self else { return }
+            self.queue.async {
+                guard let s, self.micSession === s else { return }
+                if let problem {
+                    self.stopMic(problem)
+                    s.control.send(.mic(MicMsg(state: "failed", detail: problem)))
+                } else {
+                    s.control.send(.mic(MicMsg(state: "on")))
+                }
+            }
+        }
+    }
+
+    private func stopMic(_ why: String) {
+        micSession = nil
+        micPlayer.stop()
+        Log.info("host: microphone off (\(why))")
     }
 
     // MARK: Video path
@@ -965,7 +1015,11 @@ final class HostController {
     private func receiveUDP(_ conn: NWConnection) {
         conn.receiveMessage { [weak self, weak conn] data, _, _, error in
             guard let self, let conn else { return }
-            if let data, let sessionId = UDPHello.parse(data), let s = self.sessions.first(where: { $0.id == sessionId }),
+            if let data, data.first == MicPacket.type {
+                if let s = self.micSession, s.owns(conn), let (seq, pcm) = MicPacket.open(data, key: s.keys.mic) {
+                    self.micPlayer.receive(seq: seq, pcm: pcm)
+                }
+            } else if let data, let sessionId = UDPHello.parse(data), let s = self.sessions.first(where: { $0.id == sessionId }),
                UDPHello.verify(data, key: s.keys.video) {
                 if s.attach(udp: conn) {
                     Log.info("host: video path to \(conn.endpoint) ready for session \(s.id)")

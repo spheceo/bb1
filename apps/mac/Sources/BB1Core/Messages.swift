@@ -246,6 +246,15 @@ public struct RumbleMsg: Codable, Equatable {
     public init(pad: Int, large: Int, small: Int) { self.pad = pad; self.large = large; self.small = small }
 }
 
+/// Host → client: whether apps on the host can hear the client's microphone.
+public struct MicMsg: Codable, Equatable {
+    /// "missing" (bb1 mic isn't installed there), "ready", "on" (yours is being played into it),
+    /// "taken" (another computer's took over) or "failed" (see `detail`).
+    public var state: String
+    public var detail: String?
+    public init(state: String, detail: String? = nil) { self.state = state; self.detail = detail }
+}
+
 public enum ControlMessage: Codable {
     // Handshake (plaintext)
     case clientHello(ClientHello)
@@ -299,4 +308,10 @@ public enum ControlMessage: Codable {
     case selectDisplay(id: String)
     case gamepad(GamepadMsg)
     case rumble(RumbleMsg)
+
+    // The client's microphone (packets: MicPacket)
+    /// Client → host: my microphone is coming (true) or stops (false). Only after a `mic` message said "ready".
+    case setMic(Bool)
+    /// Host → client: after welcome, when that changes, and in answer to `setMic`.
+    case mic(MicMsg)
 }

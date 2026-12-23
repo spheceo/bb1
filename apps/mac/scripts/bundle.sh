@@ -35,6 +35,16 @@ cp "Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"   # made by s
 mkdir -p "$app/Contents/Resources/ui"
 cp "$ui_page" "$app/Contents/Resources/ui/index.html"   # loaded by WebDashboard.swift
 
+# "bb1 mic", the microphone apps see when a connected computer shares its own. Settings installs it.
+echo "==> Building the bb1 mic driver"
+driver="$app/Contents/Resources/bb1-mic.driver"
+mkdir -p "$driver/Contents/MacOS" "$driver/Contents/Resources"
+cp driver/Info.plist "$driver/Contents/Info.plist"
+cp Resources/AppIcon.icns "$driver/Contents/Resources/bb1-mic.icns"
+clang -bundle -std=gnu17 -O2 -arch arm64 -arch x86_64 -mmacosx-version-min=14.0 -Wno-unused -Wno-format \
+  -framework CoreAudio -framework CoreFoundation -framework Accelerate \
+  -o "$driver/Contents/MacOS/bb1-mic" driver/bb1-mic.c
+
 # Developer ID (Apple-issued) when it's installed: hardened runtime and a secure timestamp, which
 # notarization needs. Otherwise the local certificate. BB1_SIGN_IDENTITY overrides both.
 if [[ -n "${BB1_SIGN_IDENTITY:-}" ]]; then
@@ -56,9 +66,12 @@ echo "==> Signing with $identity"
 keychain_args=()
 [[ -n "${BB1_SIGN_KEYCHAIN:-}" ]] && keychain_args=(--keychain "$BB1_SIGN_KEYCHAIN")
 if [[ "$identity" == "Developer ID Application:"* ]]; then
-  codesign --force --sign "$identity" "${keychain_args[@]}" --options runtime --timestamp "$app"
+  sign_args=("${keychain_args[@]}" --options runtime --timestamp)
 else
-  codesign --force --sign "$identity" --timestamp=none "$app"
+  sign_args=(--timestamp=none)
 fi
+codesign --force --sign "$identity" "${sign_args[@]}" "$driver"
+codesign --force --sign "$identity" "${sign_args[@]}" --entitlements Resources/bb1.entitlements "$app"
+codesign --verify --strict "$driver"
 codesign --verify --verbose=1 "$app"
 echo "==> $app"

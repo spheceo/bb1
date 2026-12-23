@@ -27,6 +27,8 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>bb1 connects your Macs on this network so one can view and control the other.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>bb1 can send this Mac's microphone to the computer you're connected to, when you turn that on.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_bb1._tcp</string>

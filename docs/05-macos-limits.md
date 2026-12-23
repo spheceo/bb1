@@ -9,6 +9,8 @@ Things macOS imposes that no app can fully get around. bb1 handles them as well 
 | Host | Screen & System Audio Recording | Capture |
 | Host | Accessibility (macOS 27: Device Control and Data Access; 27.3: System & App Protection Override) | Inject mouse and keyboard |
 | Client | Accessibility (or Input Monitoring) | Capture Cmd+Tab and other system shortcuts while focused |
+| Client | Microphone | Only when you turn the mic on in a stream |
+| Host | Admin password, once | Add "bb1 mic", which apps there record from ([0006](decisions/0006-client-microphone.md)) |
 | Host | Local Network | Bonjour and LAN connections |
 
 - Each is granted by hand once in System Settings.

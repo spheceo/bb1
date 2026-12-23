@@ -55,6 +55,7 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
       s.sharing.note = "Needs an NVIDIA graphics card.";
     } else {
       s.permissions = { screenRecording: true, accessibility: false, accessibilityName: "System & App Protection Override", accessibilitySteps: "In Privacy & Security, click +, pick bb1 and choose Override System Protections" };
+      s.mic = { state: "missing" };
       s.app = { openAtLogin: true, keepRunning: true, dock: "open" };
     }
   }
@@ -119,6 +120,11 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
         break;
       case "setSettings":
         update((s) => ({ ...s, settings: { ...s.settings, ...c.settings } }));
+        break;
+      case "installMic":
+      case "removeMic":
+        update((s) => ({ ...s, mic: { state: "installing" } }));
+        setTimeout(() => update((s) => ({ ...s, mic: { state: c.cmd === "installMic" ? "ready" : "missing" } })), 1500);
         break;
       case "dismissEnded":
         update((s) => ({ ...s, lastEnded: undefined }));

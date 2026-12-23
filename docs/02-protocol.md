@@ -33,6 +33,22 @@ u64  capture_time_us  host clock, for latency measurement
 
 The client assembles a frame once all `packet_count` packets arrive. If a frame is missing packets after a short wait (about 1 frame interval), it's dropped and the client sends `RECOVER` (below). A frame from an older `stream_epoch` is thrown away.
 
+## Microphone packets (client → host)
+
+On the video path, after the client has sent `setMic(true)`. Mac only so far; see [0006](decisions/0006-client-microphone.md).
+
+| Bytes | What |
+|---|---|
+| 0 | type, `4` |
+| 1 | flags, `0` |
+| 2–5 | sequence number, from 1; never repeats under the same key |
+| 6–13 | capture time (client's clock, µs) |
+| 14– | 240 frames of 16-bit mono PCM at 48 kHz, sealed; then the 16-byte tag |
+
+Sealed with ChaCha20-Poly1305 under the session key derived with the label `mic` (next to `c2h`, `h2c` and `video`), nonce `"MIC\0"` + the sequence number as 8 bytes, header authenticated. Each packet is sent again 10 ms later.
+
+After `welcome` the host sends `mic` with a state: `missing` (no bb1 mic there) or `ready`, and again when that changes. The client sends `setMic(true)` only once it's `ready`; the host answers `on` or `failed`, and later `taken` if another viewer's mic replaces it.
+
 ## Control messages
 
 | Message | Direction | Purpose |

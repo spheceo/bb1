@@ -30,11 +30,14 @@ bb1/
   Resources/
     Info.plist
     AppIcon.icns
+    bb1.entitlements
+  driver/           "bb1 mic", the virtual microphone (C); bundle.sh puts it in the app
   scripts/
     bundle.sh       wraps a built binary into a signed .app
     release.sh      .app → .dmg (install by hand) + .zip (in-app updates); --publish / --release put them on GitHub
     make-dmg.sh     the drag-to-Applications disk image (dmgbuild + make-dmg-background.swift)
     install.sh      development: build, install into /Applications, open
+    mic-test.sh     a client's mic coming out of bb1 mic, end to end with a test tone
 apps/windows/       the Windows client (Rust); builds on a Mac too (see its README)
 protocol/           test vectors shared by both clients
 docs/

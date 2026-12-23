@@ -353,6 +353,9 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
     /// The dashboard's screen opens out of the face when it's connected; let most of that play.
     private static let openingTime: TimeInterval = 0.55
     private var observers: [NSObjectProtocol] = []
+    /// In the title bar: this Mac's microphone on or off there, in sight for as long as it's on.
+    private let micButton = NSButton()
+    private var micStatus = MicStatus.off
 
     init(target: ClientTarget) {
         self.target = target
@@ -417,6 +420,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
             if !connected { self.keyboard.reset() }
             if connected {
                 self.connection.setSound(self.settings.sound)
+                if self.settings.micHosts.contains(self.target.label), self.micStatus == .off { self.turnMicOn(asked: false) }
                 // Tell the host every time we connect, not only when the option changes.
                 self.connection.send(.setCursorInVideo(self.settings.cursorInVideo))
             }
@@ -451,6 +455,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
             self.refreshOverlay()
             if self.connected { self.onUpdate?("Connected to \(MacNames.display(target.label))", true, s) }
         }
+        connection.onMic = { [weak self] status in self?.micChanged(status) }
         connection.onDisplays = { [weak self] d in self?.displays = d }
         connection.onEnded = { [weak self] reason in
             self?.endReason = reason
@@ -486,6 +491,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
                 self?.updateCaptureState()
             })
         }
+        addMicButton()
         updateTitle()
     }
 
@@ -666,6 +672,93 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
         flash(settings.sound ? "Sound on" : "Sound muted")
     }
 
+    // MARK: Microphone
+
+    private func addMicButton() {
+        micButton.isBordered = false
+        micButton.imagePosition = .imageOnly
+        micButton.target = self
+        micButton.action = #selector(toggleMic)
+        micButton.refusesFirstResponder = true
+        micButton.frame = NSRect(x: 0, y: 0, width: 36, height: 28)
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.view = NSView(frame: micButton.frame)
+        micButton.autoresizingMask = [.width, .height]
+        accessory.view.addSubview(micButton)
+        accessory.layoutAttribute = .trailing
+        window.addTitlebarAccessoryViewController(accessory)
+        updateMicButton()
+    }
+
+    private func updateMicButton() {
+        let there = MacNames.display(target.label)
+        let symbol: String, tip: String
+        switch micStatus {
+        case .on: symbol = "mic.fill"; tip = "\(there) can hear this Mac's mic. Click to turn it off."
+        case .starting, .needsDriver: symbol = "mic"; tip = "Your mic isn't on yet. Click to turn it off."
+        case .off, .failed: symbol = "mic.slash"; tip = "Use this Mac's mic on \(there)"
+        }
+        micButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+        micButton.contentTintColor = NSColor.white.withAlphaComponent(micStatus == .on ? 1 : 0.5)
+        micButton.toolTip = tip
+    }
+
+    /// Turned on (or being turned on), as the user sees it.
+    private var micIsOn: Bool {
+        switch micStatus {
+        case .on, .starting, .needsDriver: return true
+        case .off, .failed: return false
+        }
+    }
+
+    @objc func toggleMic() {
+        if micIsOn {
+            rememberMic(false)
+            connection.setMic(false)
+        } else {
+            turnMicOn(asked: true)
+        }
+    }
+
+    /// `asked`: the user just clicked. Otherwise it was left on for this computer the last time.
+    private func turnMicOn(asked: Bool) {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            if asked { rememberMic(true) }
+            connection.setMic(true)
+        case .notDetermined where asked:
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] allowed in
+                DispatchQueue.main.async {
+                    guard let self, !self.ended else { return }
+                    if allowed { self.turnMicOn(asked: true) } else { self.flash("bb1 can't use the mic, because macOS wasn't allowed to share it.", for: 6) }
+                }
+            }
+        default:
+            flash("Allow bb1 in System Settings → Privacy & Security → Microphone, then turn the mic on again.", for: 10)
+            if asked { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!) }
+        }
+    }
+
+    private func rememberMic(_ on: Bool) {
+        settings.micHosts.removeAll { $0 == target.label }
+        if on { settings.micHosts.append(target.label) }
+        save()
+    }
+
+    private func micChanged(_ status: MicStatus) {
+        let before = micStatus
+        micStatus = status
+        updateMicButton()
+        let there = MacNames.display(target.label)
+        switch status {
+        case .on: flash("Mic on. Pick “bb1 mic” in apps on \(there).", for: 4)
+        case .off: if before == .on { flash("Mic off") }
+        case .starting: break
+        case .needsDriver: flash("\(there) needs bb1 mic first: open bb1 there, then Settings → Sharing → Microphone. Yours comes on by itself after that.", for: 15)
+        case .failed(let why): flash("Mic off. \(why)", for: 8)
+        }
+    }
+
     @objc func toggleStats() {
         showStats.toggle()
         refreshOverlay()
@@ -779,6 +872,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
         let soundAvailable = connection.hostHasSound
         items.append(item(soundAvailable ? "Mute Sound" : "Mute Sound (host needs updating)", #selector(toggleSound),
                           on: !settings.sound, enabled: soundAvailable))
+        items.append(item("Use This Mac's Mic There", #selector(toggleMic), on: micIsOn, enabled: connected))
         items.append(item("Show Stats", #selector(toggleStats), key: "i", on: showStats))
         items.append(.separator())
         items.append(item("Disconnect", #selector(disconnect)))
@@ -791,7 +885,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
         if let notice { lines.append(notice.hasPrefix("The host") ? .warning(notice) : .notice(notice)) }
         if showStats, let s = lastStats {
             lines.append(.stat(s.summary))
-            lines.append(.stat("system shortcuts \(keyboard.hasSystemShortcuts ? "go to the host" : "stay here (allow \(Permissions.controlName))") · input \(settings.input.title.lowercased()) · sound \(settings.sound ? "on" : "muted")"))
+            lines.append(.stat("system shortcuts \(keyboard.hasSystemShortcuts ? "go to the host" : "stay here (allow \(Permissions.controlName))") · input \(settings.input.title.lowercased()) · sound \(settings.sound ? "on" : "muted") · mic \(micStatus == .on ? "on" : "off")"))
             lines.append(.hint("Off the picture, this Mac has control. ⌘⎋ gives it back · ⌃⌘F full screen · ⌘I stats"
                                + ((displays?.displays.count ?? 0) > 1 ? " · ⌃⌥←/→ host's screens" : "")))
         }

@@ -35,6 +35,8 @@ struct ClientSettings: Codable {
     var scale = ScaleMode.fit
     var input = InputMode.all
     var sound = true
+    /// Computers (by name) that hear this Mac's microphone when it connects to them.
+    var micHosts: [String] = []
     /// Use this Mac's own cursor over the stream (instant), shaped like the host's. Default on.
     var localCursor = true
     var cursorInVideo: Bool {
@@ -52,6 +54,7 @@ struct ClientSettings: Codable {
         scale = (try? c.decodeIfPresent(ScaleMode.self, forKey: .scale)) ?? .fit
         input = (try? c.decodeIfPresent(InputMode.self, forKey: .input)) ?? .all
         sound = try c.decodeIfPresent(Bool.self, forKey: .sound) ?? true
+        micHosts = (try? c.decodeIfPresent([String].self, forKey: .micHosts)) ?? []
         localCursor = try c.decodeIfPresent(Bool.self, forKey: .localCursor) ?? true
     }
 

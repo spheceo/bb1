@@ -62,6 +62,19 @@ struct ClientStats {
     }
 }
 
+/// This Mac's microphone on the host, for the stream window.
+enum MicStatus: Equatable {
+    case off
+    /// Wanted, but there's no connection yet or the host hasn't answered.
+    case starting
+    /// Apps on the host can hear it.
+    case on
+    /// Wanted, and starts by itself once bb1 mic is installed there.
+    case needsDriver
+    /// It didn't work, or stopped (and is off now): what to tell the user.
+    case failed(String)
+}
+
 /// Connection to one host: handshake, video path, heartbeats, stall detection and automatic recovery
 /// (docs/04-reliability.md). All state lives on `queue`.
 final class ClientConnection {
@@ -90,6 +103,8 @@ final class ClientConnection {
     var onEnded: ((String) -> Void)?
     /// The host's screens and which one it shares (after welcome, and when either changes).
     var onDisplays: ((DisplaysMsg) -> Void)?
+    /// The microphone was turned on, off, or couldn't be.
+    var onMic: ((MicStatus) -> Void)?
     /// Client queue. Ask the display to flush and start over.
     var onDisplayStall: (() -> Void)?
 
@@ -144,6 +159,16 @@ final class ClientConnection {
     private var gapSinceUs: UInt64 = 0
     private var supportsV2: Bool { (control?.peerVersion ?? 1) >= 2 }
     private let clipboard = ClipboardSync()
+    let mic = MicCapture()
+    private var micWanted = false
+    /// What the host said about bb1 mic (nil: nothing yet, or it's too old to know).
+    private var hostMic: MicMsg?
+    private var micSending = false
+    private var micStatus = MicStatus.off
+    private var welcomedUs: UInt64 = 0
+    /// Never starts again while the keys stay the same: each number seals one packet.
+    private var micSeq: UInt32 = 0
+    private var recentMic: [Data] = []
     /// This Mac's game controllers, sent while the stream window is key. Main thread.
     private lazy var gamepads = Gamepads(connection: self)
     private let clipboardEnabled = ProcessInfo.processInfo.environment["BB1_NO_CLIPBOARD"] == nil
@@ -159,6 +184,14 @@ final class ClientConnection {
                 self.waitingForKeyframe = true
                 self.requestKeyframe(reason)
             }
+        }
+        mic.onChunk = { [weak self] pcm in
+            guard let self else { return }
+            self.queue.async { self.sendMic(pcm) }
+        }
+        mic.onFailed = { [weak self] why in
+            guard let self else { return }
+            self.queue.async { self.micFailed(why) }
         }
     }
 
@@ -192,6 +225,15 @@ final class ClientConnection {
             guard self.keys != nil, self.hostHasSound else { return }
             if on { self.audio.start() }
             self.control?.send(.setAudio(on))
+        }
+    }
+
+    /// Lets apps on the host hear this Mac's microphone. Stays on across reconnects. The microphone itself is
+    /// only opened while the host takes it. Ask macOS for permission first.
+    func setMic(_ on: Bool) {
+        queue.async {
+            self.micWanted = on
+            self.updateMic()
         }
     }
 
@@ -237,6 +279,7 @@ final class ClientConnection {
         channel.onAuthenticated = { [weak self] keys in
             guard let self, g == self.gen else { return }
             self.keys = keys
+            self.micSeq = 0
             self.lastPongUs = Clock.nowUs()
             // A first round-trip guess before any pong (the handshake took about two): far away, the very
             // first keyframe wait and resend timing are already right.
@@ -311,6 +354,8 @@ final class ClientConnection {
         control = nil
         udp?.cancel()
         udp = nil
+        stopMic()
+        hostMic = nil
         keys = nil
         config = nil
         reassembler.reset()
@@ -328,6 +373,7 @@ final class ClientConnection {
         offsetSamples.removeAll()
         clockOffsetUs.with { $0 = nil }
         decoder.reset()
+        updateMic()
     }
 
     private func scheduleReconnect(_ reason: String, delay: Double? = nil) {
@@ -374,6 +420,12 @@ final class ClientConnection {
         case .welcome(let hostName):
             retryDelay = 0.25
             everWelcomed = true
+            welcomedUs = Clock.nowUs()
+            let welcomed = gen
+            queue.asyncAfter(deadline: .now() + 2) { [weak self] in // no word about bb1 mic by then: an older host
+                guard let self, welcomed == self.gen else { return }
+                self.updateMic()
+            }
             failures = 0
             goodRoute = routes.firstIndex { "\($0.endpoint)" == "\(target.endpoint)" } ?? 0
             Log.info("client: connected to \(hostName) (protocol v\(control?.peerVersion ?? 1))")
@@ -421,6 +473,8 @@ final class ClientConnection {
             if clipboardEnabled { clipboard.apply(c) }
         case .cursor(let c):
             DispatchQueue.main.async { self.onCursor?(c) }
+        case .mic(let m):
+            handleMic(m)
         case .rumble(let r):
             DispatchQueue.main.async { self.gamepads.rumble(r) }
         case .displays(let d):
@@ -448,6 +502,79 @@ final class ClientConnection {
         lastKeyframeRequestUs = now
         counters.with { $0.keyframeRequests += 1 }
         control?.send(.requestKeyframe(reason: reason))
+    }
+
+    // MARK: Microphone
+
+    private func handleMic(_ m: MicMsg) {
+        Log.info("client: bb1 mic on the host: \(m.state)\(m.detail.map { " (\($0))" } ?? "")")
+        hostMic = m
+        switch m.state {
+        case "taken": micFailed("\(m.detail ?? "Another computer") is using its microphone there now.")
+        case "failed": micFailed(m.detail ?? "bb1 mic didn't start there.")
+        default: updateMic()
+        }
+    }
+
+    private func micFailed(_ why: String) {
+        micWanted = false
+        stopMic()
+        // The host can take it again if the user turns it back on.
+        if hostMic != nil { hostMic = MicMsg(state: "ready") }
+        report(.failed(why))
+    }
+
+    /// Starts or stops sending, whichever what the user wants and what the host said come down to.
+    private func updateMic() {
+        guard micWanted else {
+            stopMic()
+            report(.off)
+            return
+        }
+        guard keys != nil, let hostMic else {
+            // Hosts that know about microphones say so right after welcome.
+            if keys != nil, welcomedUs > 0, Clock.nowUs() - welcomedUs > 1_500_000 {
+                micFailed("Update bb1 on the other computer to use your mic there.")
+            } else {
+                report(.starting)
+            }
+            return
+        }
+        guard hostMic.state != "missing" else {
+            stopMic()
+            report(.needsDriver)
+            return
+        }
+        if !micSending {
+            micSending = true
+            control?.send(.setMic(true))
+            mic.start()
+        }
+        report(hostMic.state == "on" ? .on : .starting)
+    }
+
+    private func stopMic() {
+        guard micSending else { return }
+        micSending = false
+        recentMic.removeAll()
+        mic.stop()
+        control?.send(.setMic(false))
+    }
+
+    private func report(_ status: MicStatus) {
+        guard status != micStatus else { return }
+        micStatus = status
+        DispatchQueue.main.async { self.onMic?(status) }
+    }
+
+    /// Like the host's sound: each packet goes a second time 10 ms later, so one lost packet isn't a gap.
+    private func sendMic(_ pcm: Data) {
+        guard micSending, let udp, let keys else { return }
+        micSeq &+= 1
+        guard let packet = MicPacket.make(seq: micSeq, captureUs: Clock.nowUs(), pcm: pcm, key: keys.mic) else { return }
+        udp.send(content: packet, completion: .idempotent)
+        recentMic.append(packet)
+        if recentMic.count > 2 { udp.send(content: recentMic.removeFirst(), completion: .idempotent) }
     }
 
     // MARK: Video path

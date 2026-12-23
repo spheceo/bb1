@@ -93,6 +93,16 @@ let msgs: [ControlMessage] = [.key(KeyMsg(code: 55, down: true, isRepeat: false)
 let roundTrip = try msgs.map { try JSONDecoder().decode(ControlMessage.self, from: JSONEncoder().encode($0)) }
 check("control messages round trip", roundTrip.count == 3)
 
+// The client's microphone
+let voice = Data((0..<MicFormat.bytesPerPacket).map { UInt8($0 & 0xFF) })
+let micPacket = MicPacket.make(seq: 7, captureUs: 5, pcm: voice, key: keysA.mic)!
+check("mic packet round trip", MicPacket.open(micPacket, key: keysB.mic).map { $0.0 == 7 && $0.1 == voice } == true)
+check("mic packet fits in a datagram", micPacket.count <= BB1.maxDatagram)
+check("mic has its own key", MicPacket.open(micPacket, key: keysB.video) == nil)
+check("mic packet rejects tampering", MicPacket.open(Data(micPacket.dropLast()) + [micPacket.last! ^ 1], key: keysB.mic) == nil)
+let micOn = try JSONDecoder().decode(ControlMessage.self, from: JSONEncoder().encode(ControlMessage.mic(MicMsg(state: "ready"))))
+check("mic message round trip", { if case .mic(let m) = micOn { return m.state == "ready" && m.detail == nil }; return false }())
+
 // Leaving apps out of the shared sound
 let discordOnly = Set(SoundApps.mutedByDefault)
 check("muted app is left out", SoundApps.isMuted("com.hnc.Discord", muted: discordOnly))

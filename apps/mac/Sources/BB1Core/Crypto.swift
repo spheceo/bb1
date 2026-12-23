@@ -74,6 +74,9 @@ public struct SessionKeys {
     public let clientToHost: SymmetricKey
     public let hostToClient: SymmetricKey
     public let video: SymmetricKey
+    /// The client's microphone. Its own key, because `video` also seals the host's sound: the same key and
+    /// packet numbers in both directions would use a nonce twice.
+    public let mic: SymmetricKey
 }
 
 public enum Handshake {
@@ -104,7 +107,7 @@ public enum Handshake {
             HKDF<SHA256>.deriveKey(inputKeyMaterial: key.symmetricKey, salt: salt,
                                    info: Data("bb1 \(label)".utf8), outputByteCount: 32)
         }
-        return SessionKeys(clientToHost: derive("c2h"), hostToClient: derive("h2c"), video: derive("video"))
+        return SessionKeys(clientToHost: derive("c2h"), hostToClient: derive("h2c"), video: derive("video"), mic: derive("mic"))
     }
 }
 
@@ -141,7 +144,7 @@ public enum HandshakeV4 {
             HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: ikm), salt: transcript,
                                    info: Data("bb1 v4 \(label)".utf8), outputByteCount: 32)
         }
-        return SessionKeys(clientToHost: derive("c2h"), hostToClient: derive("h2c"), video: derive("video"))
+        return SessionKeys(clientToHost: derive("c2h"), hostToClient: derive("h2c"), video: derive("video"), mic: derive("mic"))
     }
 
     /// A 6-digit code for pairing, shown on the host.
