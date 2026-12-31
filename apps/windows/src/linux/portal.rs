@@ -246,6 +246,9 @@ fn request(conn: &Connection, proxy: &Proxy, what: &str, make: impl FnOnce(&str)
     let (code, results): (u32, HashMap<String, OwnedValue>) = msg.body().deserialize().map_err(|e| format!("portal {what}: {e}"))?;
     match code {
         0 => Ok(results),
+        // A file picker: nothing was picked.
+        1 if what == "OpenFile" => Ok(HashMap::new()),
+        _ if what == "OpenFile" => Err(format!("the desktop's file picker failed (code {code})")),
         1 => {
             if what == "Start" || what == "SelectDevices" {
                 // A refused or stale permission: ask afresh next time.
@@ -258,4 +261,24 @@ fn request(conn: &Connection, proxy: &Proxy, what: &str, make: impl FnOnce(&str)
             Err(format!("the desktop refused {what} (code {code})"))
         }
     }
+}
+
+/// The desktop's own file picker. Empty: nothing was picked. Blocks until it's closed.
+pub fn pick(title: &str, folder: bool, start: Option<&std::path::Path>) -> Result<Vec<std::path::PathBuf>, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let conn = Connection::session().map_err(|e| format!("no D-Bus session: {e}"))?;
+    let chooser = Proxy::new(&conn, DEST, PATH, "org.freedesktop.portal.FileChooser").map_err(|e| e.to_string())?;
+    let title = title.to_string();
+    let start = start.map(|p| p.as_os_str().as_bytes().iter().copied().chain([0]).collect::<Vec<u8>>());
+    let results = request(&conn, &chooser, "OpenFile", move |t| {
+        let mut o: HashMap<&str, Value> = HashMap::new();
+        o.insert("handle_token", Value::from(t.to_string()));
+        o.insert(if folder { "directory" } else { "multiple" }, Value::from(true));
+        if let Some(s) = start {
+            o.insert("current_folder", Value::from(s));
+        }
+        Box::new(move |p: &Proxy| p.call_method("OpenFile", &("", title, o)).map(|_| ()))
+    })?;
+    let uris: Vec<String> = results.get("uris").and_then(|v| v.try_clone().ok()).and_then(|v| Vec::<String>::try_from(v).ok()).unwrap_or_default();
+    Ok(uris.iter().filter_map(|u| crate::core::filedesk::path_of_uri(u)).collect())
 }

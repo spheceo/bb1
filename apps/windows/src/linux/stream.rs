@@ -6,17 +6,20 @@
 //! goes to the other computer, Super and Alt+Tab included (GNOME asks once whether bb1 may do that).
 //! Move the pointer off the picture and the keyboard is this computer's again.
 //! - Ctrl+Alt+Enter: full screen. Ctrl+Alt+→ / ←: the host's next / previous screen.
+//! - Files dropped on it go to the other computer. The main window sends them; it says how that goes, and
+//!   this window shows it (core/overlay.rs).
 //!
 //! Started by the main window, it stays hidden until there's a picture: that window shows the connection
 //! being made (apps/ui, Connecting.tsx).
 //!
 //! It runs as its own process so the main window (ui.rs) stays responsive. It talks to that window
-//! over stdout (lines starting with "@": status, ended, ask-code, …) and reads pairing codes from
-//! stdin. Started from a terminal, it asks for the code there.
+//! over stdout (lines starting with "@": status, ended, ask-code, files, …) and reads pairing codes and
+//! JSON ({"transfers": …}) from stdin. Started from a terminal, it asks for the code there.
 
 use crate::core::client::{Client, Events, Stats, Target};
 use crate::core::gamepad::{self, Slots};
 use crate::core::keymap::{self, MAC_CAPS_LOCK, ModifierLayout};
+use crate::core::overlay::{Overlay, Shown};
 use crate::core::proto::*;
 use crate::core::store::{KnownHost, Settings};
 use crate::core::video::FramePayload;
@@ -56,6 +59,7 @@ enum Ui {
     Displays(DisplaysMsg),
     Rumble(RumbleMsg),
     Paired(String),
+    Transfers(Vec<Shown>),
 }
 
 enum VideoCmd {
@@ -75,6 +79,8 @@ struct StreamEvents {
     video: Sender<VideoCmd>,
     wake_type: u32,
     slot: Arc<Slot>,
+    /// Codes typed in the main window, or the terminal.
+    codes: Receiver<String>,
 }
 
 fn wake(kind: u32) {
@@ -105,10 +111,12 @@ impl Events for StreamEvents {
         if std::io::stdin().is_terminal() {
             eprint!("Type the 6-digit code shown on {host}: ");
         }
-        let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line).ok()?;
-        let code: String = line.chars().filter(|c| c.is_ascii_digit()).collect();
+        while self.codes.try_recv().is_ok() {} // one for an earlier question
+        let code: String = self.codes.recv().ok()?.chars().filter(|c| c.is_ascii_digit()).collect();
         (!code.is_empty()).then_some(code)
+    }
+    fn file_waiting(&self, offer: FileOffer, address: &str) {
+        tell("file-waiting", &serde_json::json!({ "offer": offer, "address": address }).to_string());
     }
     fn video(&self, payload: FramePayload, capture_us: u64) {
         let _ = self.video.send(VideoCmd::Frame(payload, capture_us));
@@ -243,6 +251,28 @@ struct Window {
     displays: Option<DisplaysMsg>,
     pads: Vec<Pad>,
     slots: Slots,
+    overlay: Overlay,
+    card: *mut SDL_Texture,
+    card_size: (usize, usize),
+    /// The card's still moving: when to draw it next.
+    animate_at: Option<Instant>,
+    /// Dragged over the window, not let go yet; files dropped so far.
+    dragging: bool,
+    dropped: Vec<String>,
+}
+
+/// Lines from the main window: what it says about a transfer, and codes.
+fn listen(ui: Sender<Ui>, codes: Sender<String>, wake_type: u32) {
+    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        if !line.starts_with('{') {
+            let _ = codes.send(line);
+        } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line)
+            && let Some(t) = v.get("transfers")
+        {
+            let _ = ui.send(Ui::Transfers(serde_json::from_value(t.clone()).unwrap_or_default()));
+            wake(wake_type);
+        }
+    }
 }
 
 pub fn run(address: &str, label: &str) {
@@ -270,7 +300,12 @@ pub fn run(address: &str, label: &str) {
         let (slot, cell) = (slot.clone(), client_cell.clone());
         std::thread::Builder::new().name("bb1 decoder".into()).spawn(move || decode_loop(video_rx, slot, cell, wake_type)).unwrap();
     }
-    let events = Arc::new(StreamEvents { ui: ui_tx, video: video_tx, wake_type, slot: slot.clone() });
+    let (codes_tx, codes) = unbounded();
+    {
+        let ui = ui_tx.clone();
+        std::thread::spawn(move || listen(ui, codes_tx, wake_type));
+    }
+    let events = Arc::new(StreamEvents { ui: ui_tx, video: video_tx, wake_type, slot: slot.clone(), codes });
     let _ = &events.slot;
     let client = Client::start(target, events, settings.sound, false);
     *client_cell.lock().unwrap() = Some(client.clone());
@@ -352,6 +387,12 @@ pub fn run(address: &str, label: &str) {
         displays: None,
         pads: Vec::new(),
         slots: Slots::default(),
+        overlay: Overlay::default(),
+        card: null_mut(),
+        card_size: (0, 0),
+        animate_at: None,
+        dragging: false,
+        dropped: Vec::new(),
     };
     w.render();
     let mut ended: Option<String> = None;
@@ -387,6 +428,9 @@ pub fn run(address: &str, label: &str) {
         }
         if w.status_until.is_some_and(|t| Instant::now() > t) {
             w.status_until = None;
+            w.render();
+        }
+        if w.animate_at.is_some_and(|t| Instant::now() >= t) {
             w.render();
         }
     }
@@ -612,11 +656,25 @@ impl Window {
         self.send(Msg::key(code, true, false));
     }
 
+    /// Files hang over the window (or not any more).
+    fn drag(&mut self, on: bool) {
+        if on == self.dragging || (on && !self.connected) {
+            return;
+        }
+        self.dragging = on;
+        self.overlay.drag(on.then_some(self.label.as_str()));
+        self.render();
+    }
+
     /// Handles one SDL event. false: the window was closed.
     fn handle(&mut self, ev: &SDL_Event, wake_type: u32) -> bool {
         let kind = unsafe { ev.r#type };
         if kind == wake_type {
             return true;
+        }
+        // The pointer's back to being a pointer: whatever was dragged is gone, even if nobody said so.
+        if self.dragging && matches!(SDL_EventType(kind), SDL_EVENT_MOUSE_MOTION | SDL_EVENT_MOUSE_BUTTON_DOWN) {
+            self.drag(false);
         }
         match SDL_EventType(kind) {
             SDL_EVENT_QUIT | SDL_EVENT_WINDOW_CLOSE_REQUESTED => return false,
@@ -708,6 +766,29 @@ impl Window {
                 // SDL: y > 0 away from you (up), x > 0 right. Mac: dy > 0 up, dx > 0 left.
                 self.send(Msg::Scroll(v(ScrollMsg { dx: -x * per, dy: y * per, precise, phase: 0, momentum: 0 })));
             }
+            SDL_EVENT_DROP_BEGIN => {
+                self.dropped.clear();
+                self.drag(true);
+            }
+            SDL_EVENT_DROP_POSITION => self.drag(true),
+            SDL_EVENT_DROP_FILE => {
+                let d = unsafe { ev.drop };
+                if !d.data.is_null() {
+                    let text = unsafe { CStr::from_ptr(d.data) }.to_string_lossy().into_owned();
+                    self.dropped.push(crate::core::filedesk::path_of_uri(&text).map(|p| p.to_string_lossy().into_owned()).unwrap_or(text));
+                }
+            }
+            SDL_EVENT_DROP_COMPLETE => {
+                self.drag(false);
+                let files = std::mem::take(&mut self.dropped);
+                if !files.is_empty() && self.connected {
+                    if std::io::stdin().is_terminal() {
+                        self.flash("Open bb1 to send files".into()); // nobody's listening
+                    } else {
+                        tell("files", &serde_json::json!(files).to_string());
+                    }
+                }
+            }
             SDL_EVENT_CLIPBOARD_UPDATE => {
                 let c = unsafe { ev.clipboard };
                 if !c.owner {
@@ -769,6 +850,11 @@ impl Window {
             Ui::Displays(d) => self.displays = Some(d),
             Ui::Cursor(c) => self.set_cursor(&c),
             Ui::Clipboard(c) => self.receive_clipboard(c),
+            Ui::Transfers(t) => {
+                if self.overlay.show(t) {
+                    self.render();
+                }
+            }
             Ui::Rumble(r) => {
                 if let Some(p) = self.pads.iter().find(|p| p.pad as i64 == r.pad) {
                     unsafe { SDL_RumbleGamepad(p.handle, gamepad::motor(r.large), gamepad::motor(r.small), 5000) };
@@ -856,6 +942,7 @@ impl Window {
                 self.picture_rect = SDL_FRect { x: ((ow as f32 - dw) / 2.0).floor(), y: ((oh as f32 - dh) / 2.0).floor(), w: dw.round(), h: dh.round() };
                 SDL_RenderTexture(r, self.texture, null(), &self.picture_rect);
             }
+            self.draw_card(ow, oh);
             let show_status = !self.status.is_empty() && (!self.connected || !self.has_picture || self.status_until.is_some());
             if show_status {
                 let text = CString::new(self.status.clone()).unwrap_or_default();
@@ -873,6 +960,41 @@ impl Window {
                 SDL_SetRenderScale(r, 1.0, 1.0);
             }
             SDL_RenderPresent(r);
+        }
+    }
+
+    /// "Drop to send to …", or how a transfer goes.
+    fn draw_card(&mut self, ow: i32, oh: i32) {
+        let scale = unsafe { SDL_GetWindowDisplayScale(self.window) }.clamp(1.0, 4.0);
+        let r = self.renderer;
+        let f = self.overlay.frame(ow as u32, oh as u32, scale);
+        // While pictures keep coming, they carry it along; this is for when they don't.
+        self.animate_at = f.moving.then(|| Instant::now() + Duration::from_millis(12));
+        unsafe {
+            if f.dim > 0.0 {
+                SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+                SDL_SetRenderDrawColor(r, 0, 0, 0, (f.dim * 255.0) as u8);
+                SDL_RenderFillRect(r, null());
+            }
+            if f.rgba.is_empty() {
+                return;
+            }
+            // Room to grow, so it isn't made anew for every size.
+            if self.card.is_null() || f.w > self.card_size.0 || f.h > self.card_size.1 {
+                if !self.card.is_null() {
+                    SDL_DestroyTexture(self.card);
+                }
+                self.card_size = (f.w.next_multiple_of(256), f.h.next_multiple_of(256));
+                self.card = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, self.card_size.0 as i32, self.card_size.1 as i32);
+                if self.card.is_null() {
+                    return;
+                }
+                SDL_SetTextureBlendMode(self.card, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+                SDL_SetTextureScaleMode(self.card, SDL_SCALEMODE_NEAREST);
+            }
+            SDL_UpdateTexture(self.card, &SDL_Rect { x: 0, y: 0, w: f.w as i32, h: f.h as i32 }, f.rgba.as_ptr() as *const c_void, (f.w * 4) as i32);
+            let part = SDL_FRect { x: 0.0, y: 0.0, w: f.w as f32, h: f.h as f32 };
+            SDL_RenderTexture(r, self.card, &part, &SDL_FRect { x: f.x as f32, y: f.y as f32, ..part });
         }
     }
 

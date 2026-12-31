@@ -4,13 +4,14 @@
 //! is on the picture (or the window is full screen), keys go to the Mac, including the Windows key,
 //! Alt+Tab and other shortcuts (through a low-level keyboard hook). Move the pointer off the picture
 //! and the keyboard is the PC's again. Ctrl+Alt+Enter switches full screen; Ctrl+Alt+→ / ← show the
-//! host's next / previous screen (when it has more than one; also in the title bar's menu).
+//! host's next / previous screen (when it has more than one; also in the title bar's menu). Files
+//! dropped on it go to the other computer (drop.rs).
 
 use crate::core::client::{Client, Stats};
 use crate::core::keymap::{self, MAC_CAPS_LOCK, ModifierLayout};
 use crate::core::proto::*;
 use crate::logi;
-use crate::win::app;
+use crate::win::{app, drop, files};
 use crate::win::audio_out::AudioOut;
 use crate::win::render::{self, VideoCmd, fit};
 use crate::win::util::{scale, set_text, wide};
@@ -102,6 +103,7 @@ const CMD_DISCONNECT: usize = 0x70;
 const CMD_KEYFRAME: usize = 0x80;
 const CMD_SCREEN_NEXT: usize = 0x90;
 const CMD_SCREEN_PREVIOUS: usize = 0xA0;
+const CMD_SEND_FILES: usize = 0xB0;
 /// The host's screens in the Screen submenu: CMD_SCREEN_FIRST + 0x10 × index (at most 16 screens).
 const CMD_SCREEN_FIRST: usize = 0x100;
 const MAX_SCREENS: usize = 16;
@@ -111,6 +113,7 @@ struct State {
     video: Sender<VideoCmd>,
     client: Option<Client>,
     label: String,
+    address: String,
     video_size: (u32, u32),
     /// Saved window placement and style while full screen.
     fullscreen: Option<(WINDOWPLACEMENT, i32)>,
@@ -154,7 +157,7 @@ pub fn hwnd() -> Option<HWND> {
 }
 
 /// Creates the stream window and its video thread. Not `visible`: it comes up by itself once connected.
-pub fn open(label: &str, visible: bool) -> Sender<VideoCmd> {
+pub fn open(label: &str, address: &str, visible: bool) -> Sender<VideoCmd> {
     close();
     unsafe {
         let instance = GetModuleHandleW(None).unwrap();
@@ -211,6 +214,7 @@ pub fn open(label: &str, visible: bool) -> Sender<VideoCmd> {
                 video: video.clone(),
                 client: None,
                 label: label.to_string(),
+                address: address.to_string(),
                 video_size: (0, 0),
                 fullscreen: None,
                 keys_down: HashSet::new(),
@@ -232,6 +236,8 @@ pub fn open(label: &str, visible: bool) -> Sender<VideoCmd> {
             })
         });
         update_menu();
+        app::set_stream_window(Some(hwnd));
+        drop::attach(hwnd);
         if visible {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
@@ -265,17 +271,33 @@ pub fn attach(client: Client) {
 pub fn close() {
     let Some(state) = STATE.with(|s| s.borrow_mut().take()) else { return };
     unsafe {
+        app::set_stream_window(None);
+        drop::detach();
         if let Some(h) = state.hook {
             let _ = UnhookWindowsHookEx(h);
         }
         let _ = KillTimer(Some(state.hwnd), TIMER_CLIPBOARD);
         let _ = state.video.send(VideoCmd::Quit);
-        drop(state.audio);
+        std::mem::drop(state.audio);
         if let Some(c) = state.cursor {
             let _ = DestroyCursor(c);
         }
         let _ = DestroyWindow(state.hwnd);
     }
+}
+
+pub fn connected() -> bool {
+    with(|s| s.connected).unwrap_or(false)
+}
+
+/// Where files dropped here go: the computer's address and name.
+pub fn sends_to() -> Option<(String, String)> {
+    with(|s| s.connected.then(|| (s.address.clone(), s.label.clone()))).flatten()
+}
+
+/// How the transfers are doing (win/drop.rs).
+pub fn show_transfers(t: Vec<crate::core::overlay::Shown>) {
+    drop::show(t);
 }
 
 fn client() -> Option<Client> {
@@ -623,6 +645,8 @@ fn add_menu(hwnd: HWND) {
         item(CMD_LAYOUT_MAC, "Alt is \u{2318} Command (Mac key positions)");
         item(CMD_LAYOUT_CTRL, "Ctrl is \u{2318} Command (Ctrl+C copies)");
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        item(CMD_SEND_FILES, "Send files\u{2026}");
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         item(CMD_SOUND, "Sound");
         item(CMD_CLIPBOARD, "Share clipboard");
         item(CMD_KEYFRAME, "Refresh picture");
@@ -761,6 +785,11 @@ fn command(hwnd: HWND, id: usize) -> bool {
             }
         }
         CMD_DISCONNECT => app::disconnect(),
+        CMD_SEND_FILES => {
+            if let Some((address, label)) = sends_to() {
+                files::pick_for_host(&address, &label);
+            }
+        }
         _ => return false,
     }
     update_menu();
@@ -951,7 +980,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
+        WM_TIMER if wparam.0 == drop::TIMER_CARD => {
+            drop::draw();
+            LRESULT(0)
+        }
+        WM_MOVE => {
+            drop::moved();
+            LRESULT(0)
+        }
         WM_SIZE => {
+            drop::moved();
             if let Some(v) = with(|s| s.video.clone()) {
                 let _ = v.send(VideoCmd::Resize);
             }

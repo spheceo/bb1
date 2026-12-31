@@ -1,6 +1,8 @@
-//! Macs sharing their screen on the home network (Bonjour `_bb1._tcp`).
+//! Computers on the home network (Bonjour): the ones sharing their screen (`_bb1._tcp`), and the ones that
+//! take files (`_bb1-files._tcp`).
 
-use crate::core::BONJOUR_TYPE;
+use crate::core::recipients::Found;
+use crate::core::{BONJOUR_TYPE, FILES_BONJOUR_TYPE};
 use crate::logi;
 use mdns_sd::{ServiceDaemon, ServiceEvent};
 use std::collections::HashMap;
@@ -17,11 +19,13 @@ pub struct LanHost {
 pub struct Browser {
     _daemon: Option<ServiceDaemon>,
     found: Arc<Mutex<HashMap<String, LanHost>>>,
+    files: Arc<Mutex<HashMap<String, Found>>>,
 }
 
 impl Browser {
     /// `changed` is called (on a background thread) whenever the list changes.
     pub fn start(changed: impl Fn() + Send + 'static) -> Browser {
+        let files: Arc<Mutex<HashMap<String, Found>>> = Arc::default();
         let found: Arc<Mutex<HashMap<String, LanHost>>> = Arc::default();
         let daemon = match ServiceDaemon::new() {
             Ok(d) => Some(d),
@@ -81,7 +85,37 @@ impl Browser {
                 });
             }
         }
-        Browser { _daemon: daemon, found }
+        if let Some(Ok(rx)) = daemon.as_ref().map(|d| d.browse(FILES_BONJOUR_TYPE)) {
+            let files = files.clone();
+            std::thread::spawn(move || {
+                while let Ok(event) = rx.recv() {
+                    match event {
+                        ServiceEvent::ServiceResolved(info) => {
+                            let id = info.get_property_val_str("id").unwrap_or_default().to_string();
+                            if id.is_empty() || id == crate::core::store::device_id() {
+                                continue;
+                            }
+                            let name = unescape(info.get_fullname().trim_end_matches(FILES_BONJOUR_TYPE).trim_end_matches('.'));
+                            // Every home address: which one works from here depends on the network.
+                            let mut addrs: Vec<String> = info.get_addresses().iter().map(|a| a.to_string()).filter(|a| address_rank(a) < 4).collect();
+                            addrs.sort_by_key(|a| address_rank(a));
+                            let addresses = addrs.into_iter().map(|ip| format!("{ip}:{}", info.get_port())).collect();
+                            files.lock().unwrap().insert(info.get_fullname().to_string(), Found { id, name, addresses });
+                        }
+                        ServiceEvent::ServiceRemoved(_, fullname) => {
+                            files.lock().unwrap().remove(&fullname);
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+        Browser { _daemon: daemon, found, files }
+    }
+
+    /// The ones that take files.
+    pub fn files(&self) -> Vec<Found> {
+        self.files.lock().unwrap().values().cloned().collect()
     }
 
     pub fn hosts(&self) -> Vec<LanHost> {

@@ -7,6 +7,7 @@ license = "GPL-3.0-or-later"
 default-run = "bb1"
 
 [dependencies]
+ab_glyph = "0.2.32"
 base64 = "0.23.1"
 chacha20poly1305 = "0.11.0"
 crossbeam-channel = "0.5.17"
@@ -21,6 +22,9 @@ serde_json = "1.0.154"
 sha2 = "0.11.1"
 socket2 = { version = "0.6.5", features = ["all"] }
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+
+[target."cfg(unix)".dependencies]
+libc = "0.2"
 
 [target."cfg(windows)".dependencies]
 # For #[implement] (COM objects Windows calls back: the sound capture's activation handler).
@@ -54,6 +58,7 @@ windows = { version = "0.62.2", features = [
   "Win32_System_Variant",
   "Win32_UI_Shell",
   "Win32_Security",
+  "Win32_Storage_FileSystem",
   "Win32_System_SystemServices",
   "Win32_Media",
   "Win32_System_Performance",
@@ -74,6 +79,8 @@ sdl3-sys = "0.7.3"
 ffmpeg-next = { version = "9.0.0", default-features = false, features = ["codec", "format", "software-scaling"] }
 pipewire = "0.10.1"
 zbus = "4.4.0"
+# The icon in the bar (StatusNotifierItem).
+ksni = { version = "0.4.0", default-features = false, features = ["blocking", "tokio"] }
 wry = "0.57.1"
 tao = "0.37.2"
 

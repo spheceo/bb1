@@ -54,7 +54,7 @@ final class HostUpdates {
     static func signsInQuietly(_ target: ClientTarget) -> Bool {
         switch target.auth {
         case .device, .tailscale: return true
-        case .code, .legacyKey: return false
+        case .code, .legacyKey, .host: return false
         }
     }
 

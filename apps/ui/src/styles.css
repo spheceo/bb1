@@ -1135,6 +1135,250 @@ header {
   max-width: calc(100% - 40px);
 }
 
+/* MARK: Files */
+
+.files-anchor {
+  position: relative;
+}
+
+.files-button {
+  position: relative;
+}
+
+.files-button[aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.files-button.busy,
+.files-button.done {
+  color: var(--text);
+}
+
+.files-button.done svg {
+  animation: tick 0.4s cubic-bezier(0.2, 1.6, 0.4, 1) backwards;
+}
+
+@keyframes tick {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+
+.files-ring {
+  position: absolute;
+  /* Its size said out loud: Safari's engine doesn't get it from the edges. */
+  top: 4px;
+  left: 4px;
+  width: 28px;
+  height: 28px;
+  transform: rotate(-90deg);
+}
+
+.files-ring circle {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.2);
+  stroke-width: 2.2;
+}
+
+.files-ring circle + circle {
+  stroke: #fff;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.3s;
+}
+
+.files-popover {
+  width: 330px;
+  padding: 6px;
+}
+
+.files-popover h2 {
+  padding: 10px 12px 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+
+.files-popover p {
+  padding: 0 12px;
+}
+
+.files-popover .menu-item.files-folder {
+  margin-top: 6px;
+  box-shadow: 0 -4px 0 -3px var(--line);
+}
+
+.transfers {
+  max-height: 268px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--line);
+}
+
+.transfers::-webkit-scrollbar {
+  display: none;
+}
+
+.transfer {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 56px;
+  padding: 9px 6px 9px 12px;
+  animation: rise 0.35s var(--settle) backwards;
+}
+
+.transfer-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.transfer-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+
+.transfer-status {
+  margin-top: 1px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.transfer.failed .transfer-status {
+  color: var(--warn);
+}
+
+.transfer-bar {
+  height: 3px;
+  margin-top: 8px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.transfer-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: #fff;
+  transform-origin: left;
+  transition: transform 0.3s;
+}
+
+.transfer.waiting .transfer-bar i {
+  opacity: 0.5;
+}
+
+/* Which computer? Over everything, while files hang over the window or wait to be sent. */
+.send-to {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: 30px;
+  padding: 48px 24px;
+  overflow-y: auto;
+  background: rgba(9, 9, 10, 0.78);
+  -webkit-backdrop-filter: blur(30px) saturate(1.3);
+  backdrop-filter: blur(30px) saturate(1.3);
+  text-align: center;
+  animation: fade 0.18s ease-out backwards;
+}
+
+.send-to.leaving {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+
+.send-to h1 {
+  max-width: 28ch;
+  font-size: 24px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.send-to p {
+  margin: -20px 0 0;
+  max-width: 40ch;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.send-targets {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 22px;
+}
+
+.send-target {
+  width: 208px;
+  padding: 0;
+  border: none;
+  border-radius: 16px;
+  background: none;
+  font-weight: 550;
+  transition: transform 0.35s var(--settle);
+  animation: rise 0.45s var(--settle) backwards;
+}
+
+/* The pointer goes through to the tile, whatever's in it. */
+.send-target * {
+  pointer-events: none;
+}
+
+.send-screen {
+  height: 130px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  transition: box-shadow 0.2s;
+}
+
+.send-screen img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+}
+
+.send-screen .mark {
+  width: 54px;
+  height: auto;
+}
+
+.send-target:focus-visible {
+  outline: none;
+}
+
+.send-target:hover,
+.send-target.over {
+  transform: scale(1.05);
+}
+
+.send-target:focus-visible .send-screen,
+.send-target:hover .send-screen,
+.send-target.over .send-screen {
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5), 0 0 0 3px #fff;
+}
+
+.row-buttons {
+  display: flex;
+  gap: 8px;
+}
+
 /* MARK: Dialogs */
 
 .modal-backdrop {

@@ -187,12 +187,18 @@ pub struct Settings {
     pub allow_tailscale: bool,
     /// Sharing: new computers can pair with a 6-digit code.
     pub allow_pairing: bool,
+    /// Files from your other computers are saved here, without asking.
+    pub receive_files: bool,
+    /// Where (None: Downloads/bb1).
+    pub files_folder: Option<String>,
+    /// Closing the window leaves bb1 running, by the clock or in the bar.
+    pub keep_running: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings { modifier_layout: "standard".into(), sound: true, clipboard: true, last_address: None, wheel_lines: 3.0, nightly: false, sharing: false, told_about_tray: false,
-                   muted_apps: vec!["discord".into()], allow_tailscale: true, allow_pairing: true }
+                   muted_apps: vec!["discord".into()], allow_tailscale: true, allow_pairing: true, receive_files: true, files_folder: None, keep_running: true }
     }
 }
 
@@ -209,6 +215,55 @@ impl Settings {
         if let Ok(d) = serde_json::to_vec_pretty(self) {
             let _ = std::fs::write(Self::path(), d);
         }
+    }
+
+    /// Where files from other computers go.
+    pub fn save_folder(&self) -> PathBuf {
+        match &self.files_folder {
+            Some(f) if !f.trim().is_empty() => PathBuf::from(f),
+            _ => downloads_dir().join("bb1"),
+        }
+    }
+}
+
+/// This user's Downloads folder (`BB1_DOWNLOADS` overrides it, for tests).
+pub fn downloads_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("BB1_DOWNLOADS") {
+        return PathBuf::from(d);
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+        // Where it really is: people move it to another drive.
+        if let Ok(p) = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) } {
+            let path = unsafe { p.to_string() };
+            unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _)) };
+            if let Ok(path) = path {
+                return PathBuf::from(path);
+            }
+        }
+        return PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into())).join("Downloads");
+    }
+    #[cfg(not(windows))]
+    {
+        let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
+        // Linux: ~/.config/user-dirs.dirs says, and it may be in another language.
+        let dirs = std::fs::read_to_string(xdg("XDG_CONFIG_HOME", ".config").join("user-dirs.dirs")).unwrap_or_default();
+        let named = dirs.lines().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR=")).map(|v| v.trim_matches('"'));
+        match named {
+            Some(v) if v.starts_with("$HOME/") => home.join(&v[6..]),
+            Some(v) if v.starts_with('/') => PathBuf::from(v),
+            _ => home.join("Downloads"),
+        }
+    }
+}
+
+/// `path` for people: "Downloads/bb1" when it's in the home folder, else as it is.
+pub fn short_path(path: &std::path::Path) -> String {
+    let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
+    match path.strip_prefix(&home) {
+        Ok(rest) if !home.is_empty() && rest.components().next().is_some() => rest.display().to_string(),
+        _ => path.display().to_string(),
     }
 }
 

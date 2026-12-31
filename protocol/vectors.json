@@ -54,7 +54,17 @@
     "{\"selectDisplay\":{\"id\":\"1\"}}",
     "{\"gamepad\":{\"_0\":{\"buttons\":4112,\"connected\":true,\"lt\":255,\"lx\":-32768,\"ly\":32767,\"name\":\"DualSense Wireless Controller\",\"pad\":0,\"rt\":0,\"rx\":12,\"ry\":-40}}}",
     "{\"gamepad\":{\"_0\":{\"buttons\":0,\"connected\":false,\"lt\":0,\"lx\":0,\"ly\":0,\"pad\":1,\"rt\":0,\"rx\":0,\"ry\":0}}}",
-    "{\"rumble\":{\"_0\":{\"large\":200,\"pad\":0,\"small\":30}}}"
+    "{\"rumble\":{\"_0\":{\"large\":200,\"pad\":0,\"small\":30}}}",
+    "{\"fileOffer\":{\"_0\":{\"bytes\":5000000000,\"files\":1,\"id\":\"0a1b2c\",\"name\":\"Holiday\"}}}",
+    "{\"fileReady\":{\"index\":1,\"offset\":4294967296}}",
+    "{\"fileItem\":{\"_0\":{\"index\":0,\"kind\":\"folder\",\"modified\":1766000000123,\"path\":\"Holiday\",\"size\":0}}}",
+    "{\"fileItem\":{\"_0\":{\"executable\":true,\"index\":1,\"kind\":\"file\",\"modified\":1766000000123,\"path\":\"Holiday\\\/beach.mov\",\"size\":5000000000}}}",
+    "{\"fileItem\":{\"_0\":{\"index\":2,\"kind\":\"link\",\"path\":\"Holiday\\\/best.mov\",\"size\":0,\"target\":\"beach.mov\"}}}",
+    "{\"fileEnd\":{}}",
+    "{\"fileResult\":{\"message\":\"the disk is full\",\"ok\":false}}",
+    "{\"fileCancel\":{\"_0\":\"cancelled\"}}",
+    "{\"fileWaiting\":{\"_0\":{\"bytes\":3,\"files\":1,\"id\":\"0a1b2c\",\"name\":\"a.txt\"}}}",
+    "{\"fileFetch\":{\"id\":\"0a1b2c\"}}"
   ],
   "mode" : "device",
   "payload" : "0102030067010202006803000000026588",

@@ -97,6 +97,9 @@ final class Dashboard: NSObject, NSWindowDelegate {
         window.toolbarStyle = .unified
     }
 
+    /// The page can ask who files are for (the native pages can't).
+    var asksWho: Bool { web != nil }
+
     /// The page is up, so it shows a connection being made; the stream's window comes with the first picture.
     var showsConnecting: Bool { web?.isReady ?? false }
 

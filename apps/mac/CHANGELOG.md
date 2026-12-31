@@ -7,6 +7,11 @@ channel (Settings → App → Updates).
 
 ## Next version (on the Nightly channel now)
 
+- **Send files to your other computers, any size:** drag them onto the other computer's screen while you're connected, or onto bb1's own window to pick who gets them. It works from the server to the client too. A photo, a film or a whole folder, it's all the same, and if the connection drops halfway it carries on from where it was.
+- **You don't have to be connected:** it's enough that bb1 is open on the other computer. Click bb1 in the menu bar and pick Send Files, or drop files on its icon. In Finder, right-click a file and pick Send with bb1 (it may be under Services or Quick Actions).
+- **Files arrive in Downloads/bb1:** choose another folder in Settings → Files, or turn receiving off. Only computers that can already connect without a code can send you anything, and bb1 never opens what arrives.
+- **Your stream stays smooth:** while you're connected, files only use the speed that's left over.
+- **Windows and Linux too:** Send with bb1 is in Explorer's right-click menu and in the usual Linux file managers, and Linux now has a bb1 icon in the bar. All your computers need this version.
 - **Your mic works on the other Mac:** turn on the microphone button at the top right of a stream, and apps on the Mac you're connected to can hear you: dictation, calls, voice notes. On that Mac, open bb1's Settings → Sharing → Microphone and click Add once (it asks for the Mac's password), then pick "bb1 mic" in the app you want to talk to. It's off until you turn it on, and bb1 remembers your choice for each computer. Both Macs need this version. Not on Windows and Linux yet.
 
 ## v0.0.2 — 2026-12-22

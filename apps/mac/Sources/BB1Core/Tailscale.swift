@@ -95,6 +95,31 @@ public enum Tailscale {
         return profile["LoginName"] as? String
     }
 
+    private static let ownLogin = Locked<(login: String, at: Date)?>(nil)
+
+    /// This Mac's own account, remembered for 5 minutes.
+    public static func selfLogin() -> String? {
+        if let known = ownLogin.get, Date().timeIntervalSince(known.at) < 300 { return known.login }
+        guard let login = status()?.selfLogin else { return nil }
+        ownLogin.with { $0 = (login, Date()) }
+        return login
+    }
+
+    /// Is the device at this address on this Mac's own Tailscale account? nil: yes. Else why not.
+    public static func whyNot(_ who: String, at address: String?) -> String? {
+        guard let address, isTailscaleIP(address) else { return "Tailscale sign-in only works over a Tailscale address" }
+        let login = whoisLogin(address), me = selfLogin()
+        if let login, let me {
+            if login == me {
+                Log.info("host: Tailscale says \(who) belongs to \(login): letting it in")
+                return nil
+            }
+            return "\(login) isn't this Mac's Tailscale account (\(me))"
+        }
+        Log.info("host: Tailscale didn't say \(login == nil ? "whose device \(address) is" : "which account this Mac is on")")
+        return "this Mac couldn't check with Tailscale whose device that is"
+    }
+
     /// 100.64.0.0/10 or fd7a:115c:a1e0::/48
     public static func isTailscaleIP(_ address: String) -> Bool {
         let a = address.split(separator: "%").first.map(String.init) ?? address

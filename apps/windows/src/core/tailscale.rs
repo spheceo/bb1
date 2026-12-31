@@ -106,6 +106,19 @@ pub fn self_login() -> Option<String> {
     (!login.is_empty()).then(|| login.to_string())
 }
 
+/// `self_login`, remembered for 5 minutes.
+pub fn own_login() -> Option<String> {
+    static CACHE: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
+    if let Some((login, at)) = CACHE.lock().unwrap().clone() {
+        if at.elapsed() < Duration::from_secs(300) {
+            return Some(login);
+        }
+    }
+    let login = self_login()?;
+    *CACHE.lock().unwrap() = Some((login.clone(), Instant::now()));
+    Some(login)
+}
+
 /// Whose device is at this Tailscale address.
 pub fn whois_login(ip: &str) -> Option<String> {
     let data = run(&["whois", "--json", ip])?;

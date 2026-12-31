@@ -16,6 +16,7 @@
 
 use crate::core::client::{read_frame, write_frame};
 use crate::core::crypto::{self, Ephemeral, FrameCrypto, SessionKeys, StreamSealer};
+use crate::core::files::Files;
 use crate::core::proto::*;
 use crate::core::store::support_dir;
 use crate::core::video::{KEYFRAME_FLAG, VIDEO_TYPE};
@@ -156,6 +157,8 @@ pub struct HostConfig {
     pub allow_pairing: bool,
     /// Packets to drop on purpose, in percent (tests).
     pub drop_percent: f64,
+    /// Takes the files that come in on this port, and gives viewers the ones meant for them.
+    pub files: Option<Files>,
 }
 
 impl HostConfig {
@@ -170,6 +173,7 @@ impl HostConfig {
             allow_tailscale: true,
             allow_pairing: true,
             drop_percent: 0.0,
+            files: None,
         }
     }
 }
@@ -238,6 +242,8 @@ struct Session {
     id: u32,
     name: String,
     peer_id: String,
+    /// It can come and get files (FileWaiting).
+    takes_files: bool,
     /// A Windows client (it says it only decodes H.264): its Windows key arrives as ⌘.
     windows_client: bool,
     keys: SessionKeys,
@@ -338,7 +344,6 @@ struct Shared {
     encode_us: Mutex<(u64, u64, u64)>, // (total, count, max)
     size: Mutex<(u32, u32)>,
     stopped: AtomicBool,
-    own_login: Mutex<Option<(String, Instant)>>,
     /// Each computer's last quality (share of full bitrate, and its line's usual loss) when it left, by device ID.
     last_rates: Mutex<HashMap<String, (RateState, Instant)>>,
     /// One Opus encoder for every viewer that takes Opus (made when the first one connects); None
@@ -380,7 +385,6 @@ impl Host {
             encode_us: Mutex::new((0, 0, 0)),
             size: Mutex::new(size),
             stopped: AtomicBool::new(false),
-            own_login: Mutex::new(None),
             bonjour: advertise(&cfg.name, cfg.control_port),
             allow_tailscale: AtomicBool::new(cfg.allow_tailscale),
             allow_pairing: AtomicBool::new(cfg.allow_pairing),
@@ -487,6 +491,20 @@ impl Host {
 
     /// Let a viewer use the mouse, keyboard or controllers, or not. Turning one off lets go of
     /// whatever it was holding, and the viewer is told.
+    /// The viewers that can be sent files: (viewer, device ID, name).
+    pub fn file_viewers(&self) -> Vec<(u32, String, String)> {
+        self.shared.sessions.lock().unwrap().iter().filter(|s| s.takes_files).map(|s| (s.id, s.peer_id.clone(), s.name.clone())).collect()
+    }
+
+    /// Tell a viewer there are files for it; it opens a connection for them. False: it's gone.
+    pub fn offer_files(&self, id: u32, offer: &FileOffer) -> bool {
+        let s = self.shared.sessions.lock().unwrap().iter().find(|s| s.id == id && s.takes_files).cloned();
+        s.is_some_and(|s| {
+            s.send(&Msg::FileWaiting(v(offer.clone())));
+            !s.ended.load(Relaxed)
+        })
+    }
+
     pub fn set_access(&self, id: u32, what: Access, on: bool) {
         let Some(s) = self.shared.sessions.lock().unwrap().iter().find(|s| s.id == id).cloned() else { return };
         let flag = match what {
@@ -583,10 +601,11 @@ fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
     }
 }
 
-struct Authed {
-    keys: SessionKeys,
-    hello: ClientHello,
-    mode: String,
+/// A connection that's been let in.
+pub(crate) struct Authed {
+    pub keys: SessionKeys,
+    pub hello: ClientHello,
+    pub mode: String,
 }
 
 fn reject(stream: &mut TcpStream, why: &str) -> String {
@@ -595,8 +614,10 @@ fn reject(stream: &mut TcpStream, why: &str) -> String {
     why.to_string()
 }
 
-/// Version 4 handshake, host side (BB1Core/ControlChannel.swift).
-fn handshake(shared: &Arc<Shared>, stream: &mut TcpStream, connection_id: u64) -> Result<Authed, String> {
+/// Version 4 handshake, host side (BB1Core/ControlChannel.swift). `authorize` decides from the hello and
+/// where it came from: the secret to prove (empty: Tailscale vouched for it), or why not.
+pub(crate) fn sign_in(stream: &mut TcpStream, name: &str, host_id: &str,
+                      authorize: &mut dyn FnMut(&TcpStream, &ClientHello, Option<IpAddr>) -> Result<Vec<u8>, String>) -> Result<Authed, String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let body = read_frame(stream)?;
     let hello = match Msg::decode(&body) {
@@ -608,45 +629,113 @@ fn handshake(shared: &Arc<Shared>, stream: &mut TcpStream, connection_id: u64) -
     };
     let mode = hello.mode.clone().unwrap_or_else(|| "key".into());
     let device_id = hello.device_id.clone().unwrap_or_default();
-    let remote = stream.peer_addr().ok().map(|a| a.ip());
-    let cfg = &shared.cfg;
+    let remote = stream.peer_addr().ok().map(|a| plain_ip(a.ip()));
+    let secret = match authorize(stream, &hello, remote) {
+        Ok(s) => s,
+        Err(why) => return Err(reject(stream, &why)),
+    };
 
-    let secret: Vec<u8> = match mode.as_str() {
-        "device" => match paired_load().into_iter().find(|d| d.id == device_id) {
-            Some(d) => base64::engine::general_purpose::STANDARD.decode(d.secret).unwrap_or_default(),
-            None => return Err(reject(stream, &format!("this PC doesn't remember {} any more. Pair it again.", hello.name))),
-        },
+    let host_nonce = random_bytes::<32>().to_vec();
+    let eph = Ephemeral::new();
+    let Some(shared_key) = eph.shared(&client_pub) else { return Err(reject(stream, "bad key exchange")) };
+    let t = crypto::transcript(&hello.nonce, &host_nonce, &client_pub, &eph.public, &device_id, host_id, &mode);
+    let proof = if secret.is_empty() { Vec::new() } else { crypto::proof(&secret, "host", &t).to_vec() };
+    let reply = HostHello {
+        version: PROTOCOL_VERSION,
+        nonce: host_nonce,
+        proof,
+        name: name.into(),
+        host_id: Some(host_id.into()),
+        ecdh_pub: Some(eph.public.to_vec()),
+        app_build: Some(crate::core::updater::BUILD),
+        features: my_features(),
+    };
+    write_frame(stream, &Msg::HostHello(v(reply)).encode()).map_err(|e| e.to_string())?;
+    let body = read_frame(stream)?;
+    let Some(Msg::ClientProof(client_proof)) = Msg::decode(&body) else { return Err("expected a proof".into()) };
+    let ok = if secret.is_empty() {
+        mode == "tailscale" && client_proof.v.is_empty()
+    } else {
+        crypto::verify(&secret, "client", &t, &client_proof.v)
+    };
+    if !ok {
+        return Err(reject(stream, if mode == "code" { "wrong pairing code" } else { "this device isn't paired with this PC" }));
+    }
+    let _ = stream.set_read_timeout(None);
+    Ok(Authed { keys: crypto::session_keys(&shared_key, &secret, &t), hello, mode })
+}
+
+/// Is the device at this address on this computer's own Tailscale account? Empty secret: yes.
+pub(crate) fn tailscale_secret(who_is_it: &str, remote: Option<IpAddr>) -> Result<Vec<u8>, String> {
+    let Some(ip) = remote.map(|ip| ip.to_string()).filter(|ip| tailscale::is_tailscale_ip(ip)) else {
+        return Err("Tailscale sign-in only works over a Tailscale address".into());
+    };
+    let who = tailscale::whois_login(&ip);
+    let me = tailscale::own_login();
+    match (who, me) {
+        (Some(who), Some(me)) if who == me => {
+            logi!("host: Tailscale says {who_is_it} belongs to {who}: letting it in");
+            Ok(Vec::new())
+        }
+        (Some(who), Some(me)) => Err(format!("{who} isn't this PC's Tailscale account ({me})")),
+        (who, _) => {
+            logi!("host: Tailscale didn't say {}", if who.is_none() { format!("whose device {ip} is") } else { "which account this PC is on".into() });
+            Err("this PC couldn't check with Tailscale whose device that is".into())
+        }
+    }
+}
+
+/// The secret shared with a computer that's paired here, by its device ID.
+pub(crate) fn paired_secret(device_id: &str) -> Option<Vec<u8>> {
+    let d = paired_load().into_iter().find(|d| !device_id.is_empty() && d.id == device_id)?;
+    base64::engine::general_purpose::STANDARD.decode(d.secret).ok().filter(|s| !s.is_empty())
+}
+
+/// The computers that may connect here without a code: (device ID, name).
+pub fn paired_devices() -> Vec<(String, String)> {
+    paired_load().into_iter().map(|d| (d.id, d.name)).collect()
+}
+
+fn handshake(shared: &Arc<Shared>, stream: &mut TcpStream, connection_id: u64) -> Result<Authed, String> {
+    let result = sign_in(stream, &shared.cfg.name, &shared.cfg.host_id, &mut |stream, hello, remote| authorize(shared, stream, hello, remote, connection_id));
+    if result.is_err() {
+        // It was pairing, and didn't get to the end.
+        let mut p = shared.pairing.lock().unwrap();
+        if p.as_ref().is_some_and(|(c, _)| *c == connection_id) {
+            *p = None;
+            drop(p);
+            shared.events.pairing_finished(false);
+        }
+    }
+    result
+}
+
+fn authorize(shared: &Shared, stream: &TcpStream, hello: &ClientHello, remote: Option<IpAddr>, connection_id: u64) -> Result<Vec<u8>, String> {
+    if hello.purpose.as_deref() == Some("files") {
+        return match &shared.cfg.files {
+            Some(files) => files.authorize(hello, remote),
+            None => Err("this computer doesn't take files".into()),
+        };
+    }
+    let device_id = hello.device_id.clone().unwrap_or_default();
+    match hello.mode.as_deref().unwrap_or("key") {
+        "device" => paired_secret(&device_id).ok_or_else(|| format!("this PC doesn't remember {} any more. Pair it again.", hello.name)),
         "tailscale" => {
             if !shared.allow_tailscale.load(Relaxed) {
-                return Err(reject(stream, "Tailscale sign-in is turned off on the host"));
+                return Err("Tailscale sign-in is turned off on the host".into());
             }
-            let Some(ip) = remote.map(|ip| plain_ip(ip).to_string()).filter(|ip| tailscale::is_tailscale_ip(ip)) else {
-                return Err(reject(stream, "Tailscale sign-in only works over a Tailscale address"));
-            };
-            let who = tailscale::whois_login(&ip);
-            let me = own_login(shared);
-            match (who, me) {
-                (Some(who), Some(me)) if who == me => {
-                    logi!("host: Tailscale says {} belongs to {who}: letting it in", hello.name);
-                    Vec::new()
-                }
-                (Some(who), Some(me)) => return Err(reject(stream, &format!("{who} isn't this PC's Tailscale account ({me})"))),
-                (who, _) => {
-                    logi!("host: Tailscale didn't say {}", if who.is_none() { format!("whose device {ip} is") } else { "which account this PC is on".into() });
-                    return Err(reject(stream, "this PC couldn't check with Tailscale whose device that is"));
-                }
-            }
+            tailscale_secret(&hello.name, remote)
         }
         "code" => {
             if !shared.allow_pairing.load(Relaxed) {
-                return Err(reject(stream, "pairing new computers is turned off on the host"));
+                return Err("pairing new computers is turned off on the host".into());
             }
             {
                 let mut p = shared.pairing.lock().unwrap();
                 // The same computer trying again replaces its own earlier try.
                 let who = if device_id.is_empty() { hello.name.clone() } else { device_id.clone() };
                 if p.as_ref().is_some_and(|(c, d)| *c != connection_id && *d != who) {
-                    return Err(reject(stream, "another computer is pairing right now; try again in a moment"));
+                    return Err("another computer is pairing right now; try again in a moment".into());
                 }
                 *p = Some((connection_id, who));
             }
@@ -659,62 +748,10 @@ fn handshake(shared: &Arc<Shared>, stream: &mut TcpStream, connection_id: u64) -
             }
             // Two minutes to type it.
             let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
-            code.into_bytes()
+            Ok(code.into_bytes())
         }
-        other => return Err(reject(stream, &format!("unknown sign-in method {other}"))),
-    };
-
-    let host_nonce = random_bytes::<32>().to_vec();
-    let eph = Ephemeral::new();
-    let Some(shared_key) = eph.shared(&client_pub) else { return Err(reject(stream, "bad key exchange")) };
-    let t = crypto::transcript(&hello.nonce, &host_nonce, &client_pub, &eph.public, &device_id, &cfg.host_id, &mode);
-    let proof = if secret.is_empty() { Vec::new() } else { crypto::proof(&secret, "host", &t).to_vec() };
-    let reply = HostHello {
-        version: PROTOCOL_VERSION,
-        nonce: host_nonce,
-        proof,
-        name: cfg.name.clone(),
-        host_id: Some(cfg.host_id.clone()),
-        ecdh_pub: Some(eph.public.to_vec()),
-        app_build: Some(crate::core::updater::BUILD),
-    };
-    write_frame(stream, &Msg::HostHello(v(reply)).encode()).map_err(|e| e.to_string())?;
-    let result = read_frame(stream);
-    let finish_pairing = |paired: bool| {
-        let mut p = shared.pairing.lock().unwrap();
-        if p.as_ref().is_some_and(|(c, _)| *c == connection_id) {
-            *p = None;
-            drop(p);
-            if !paired {
-                shared.events.pairing_finished(false);
-            }
-        }
-    };
-    let body = match result {
-        Ok(b) => b,
-        Err(e) => {
-            finish_pairing(false);
-            return Err(e);
-        }
-    };
-    let client_proof = match Msg::decode(&body) {
-        Some(Msg::ClientProof(p)) => p.v,
-        _ => {
-            finish_pairing(false);
-            return Err("expected a proof".into());
-        }
-    };
-    let ok = if secret.is_empty() {
-        mode == "tailscale" && client_proof.is_empty()
-    } else {
-        crypto::verify(&secret, "client", &t, &client_proof)
-    };
-    if !ok {
-        finish_pairing(false);
-        return Err(reject(stream, if mode == "code" { "wrong pairing code" } else { "this device isn't paired with this PC" }));
+        other => Err(format!("unknown sign-in method {other}")),
     }
-    let _ = stream.set_read_timeout(None);
-    Ok(Authed { keys: crypto::session_keys(&shared_key, &secret, &t), hello, mode })
 }
 
 /// Silent sound packets (5 ms each) still sent at the start of a pause: 100 ms.
@@ -761,23 +798,11 @@ fn encode_opus(shared: &Shared, pcm: &[u8]) -> Option<Arc<Vec<u8>>> {
     }
 }
 
-fn plain_ip(ip: IpAddr) -> IpAddr {
+pub(crate) fn plain_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
         v4 => v4,
     }
-}
-
-/// This computer's Tailscale account, cached for 5 minutes.
-fn own_login(shared: &Shared) -> Option<String> {
-    if let Some((login, at)) = shared.own_login.lock().unwrap().clone() {
-        if at.elapsed() < Duration::from_secs(300) {
-            return Some(login);
-        }
-    }
-    let login = tailscale::self_login()?;
-    *shared.own_login.lock().unwrap() = Some((login.clone(), Instant::now()));
-    Some(login)
 }
 
 fn connection(shared: &Arc<Shared>, mut stream: TcpStream) -> Result<(), String> {
@@ -794,6 +819,12 @@ fn connection(shared: &Arc<Shared>, mut stream: TcpStream) -> Result<(), String>
             return Ok(());
         }
     };
+    if authed.hello.purpose.as_deref() == Some("files") {
+        if let Some(files) = &shared.cfg.files {
+            files.connected(stream, authed);
+        }
+        return Ok(());
+    }
     let reader = stream.try_clone().map_err(|e| e.to_string())?;
     let writer = (stream, StreamSealer::new(&authed.keys.host_to_client));
     let opener = StreamSealer::new(&authed.keys.client_to_host);
@@ -906,6 +937,7 @@ fn stream_session(shared: &Arc<Shared>, authed: Authed, writer: (TcpStream, Stre
         id,
         name: hello.name.clone(),
         peer_id: peer_id.clone(),
+        takes_files: takes_files(&hello.features),
         windows_client: hello.codecs.as_ref().is_some_and(|c| !c.iter().any(|c| c == "hevc")),
         keys: authed.keys.clone(),
         writer: Mutex::new(writer),

@@ -1,7 +1,7 @@
 // A pretend app for designing the UI in a browser (bun run dev): sample computers, a connection
 // that asks for a code, sharing with a viewer.
 
-import type { Command, State } from "./types";
+import type { Command, State, Transfer } from "./types";
 
 export function startMock(push: (s: State) => void): (c: Command) => void {
   let s: State = {
@@ -18,6 +18,15 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
     sharing: { state: "off", viewers: [] },
     settings: { sound: true, clipboard: true, modifierLayout: "standard", allowTailscale: true, allowPairing: true, sharing: false, nightly: true },
     logDir: "~/.local/state/bb1",
+    files: {
+      folder: "~/Downloads/bb1",
+      isDefault: true,
+      to: [
+        { id: "air", name: "Sam’s MacBook Air" },
+        { id: "m4", name: "Sam’s MacBook Air M4" },
+      ],
+      transfers: [],
+    },
   };
   // ?demo=sharing / ?demo=code: start in that state (for screenshots).
   const demo = new URLSearchParams(location.search).get("demo");
@@ -37,6 +46,17 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
   if (demo === "failed") s.sharing = { state: "failed", error: "The desktop said no to sharing the screen.", viewers: [] };
   if (demo === "elsewhere") s.stream = { label: "100.80.1.2", status: "Connected · 60 fps · 7 ms", connected: true };
   if (demo === "watching") s.sharing = { state: "on", viewers: [{ id: 1, name: "Siphesihle’s MacBook Air", mouse: true, keyboard: true, controller: false }] };
+  // ?demo=files / drop / sendto: transfers in every state; files dragged over the window; asking who to send to.
+  if (demo === "files") {
+    const transfers: Transfer[] = [
+      { id: "1", name: "Holiday in Cape Town, final cut.mov", peer: "Sam’s MacBook Air", incoming: false, phase: "moving", fraction: 0.42, status: "Sending to Sam’s MacBook Air", progress: "1.8 of 4.2 GB, 2 min left" },
+      { id: "2", name: "3 files", peer: "Sam’s MacBook Air M4", incoming: true, phase: "done", fraction: 1, status: "Saved in Downloads/bb1" },
+      { id: "3", name: "notes.txt", peer: "PC", incoming: false, phase: "failed", fraction: 0, status: "Couldn’t reach PC. Is bb1 open there?" },
+    ];
+    setTimeout(() => update((s) => ({ ...s, files: { ...s.files!, transfers } })), 300);
+  }
+  if (demo === "sendto") s.files!.sending = { label: "holiday.mov" };
+  if (demo === "drop") setTimeout(() => window.bb1Drop?.({ kind: "over", x: window.innerWidth / 2 - 120, y: window.innerHeight / 2, count: 2 }), 400);
   // ?platform=windows / mac: what those apps add (update button, sound, controllers, permissions…).
   const platform = new URLSearchParams(location.search).get("platform");
   if (platform === "windows" || platform === "mac") {
@@ -120,6 +140,26 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
         break;
       case "setSettings":
         update((s) => ({ ...s, settings: { ...s.settings, ...c.settings } }));
+        break;
+      case "pickFiles":
+      case "sendFiles": {
+        const id = String(Math.random());
+        const peer = s.files!.to.find((t) => t.id === c.to)!.name;
+        const label = s.files!.sending?.label ?? "holiday.mov";
+        const at = (t: Partial<Transfer>) =>
+          update((s) => ({ ...s, files: { ...s.files!, transfers: s.files!.transfers.map((x) => (x.id === id ? { ...x, ...t } : x)) } }));
+        const fresh: Transfer = { id, name: label, peer, incoming: false, phase: "waiting", fraction: 0, status: `Sending to ${peer}` };
+        update((s) => ({ ...s, files: { ...s.files!, sending: undefined, transfers: [fresh, ...s.files!.transfers] } }));
+        for (let i = 1; i <= 40; i++) setTimeout(() => at({ phase: "moving", fraction: i / 40, progress: `${(i / 20).toFixed(1)} of 2.0 GB` }), 400 + i * 80);
+        setTimeout(() => at({ phase: "done", status: `Sent to ${peer}` }), 3700);
+        break;
+      }
+      case "forgetDropped":
+        update((s) => ({ ...s, files: { ...s.files!, sending: undefined } }));
+        break;
+      case "cancelTransfer":
+      case "clearTransfer":
+        update((s) => ({ ...s, files: { ...s.files!, transfers: s.files!.transfers.filter((t) => t.id !== c.id) } }));
         break;
       case "installMic":
       case "removeMic":

@@ -8,7 +8,7 @@ import type { State } from "./types";
 
 /** How much of the top drags the window. */
 const DRAG_HEIGHT = 56;
-const OWN_CLICKS = "button, input, a, .popover, .menu, .window-edge, [role=dialog]";
+const OWN_CLICKS = "button, input, a, .popover, .menu, .send-to, .window-edge, [role=dialog]";
 
 export function useWindowDrag(state: State | null) {
   const on = !!state?.frame;

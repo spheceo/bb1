@@ -23,6 +23,8 @@ In the stream window:
 
 **Sharing this PC** (needs an NVIDIA graphics card): turn on **Share this PC** in the icon's menu. Macs and PCs connect to it from their Your Macs like to a Mac: by themselves on the same Tailscale account, otherwise with a 6-digit code that pops up as a notification. Each viewer has its own encoder, bitrate and pacing (docs/08-gaming-host.md). `bb1.exe --host` shares straight away, for that run only.
 
+**Files.** Drag files or folders onto the stream window, or onto bb1's own window to pick who gets them. Or right-click them in Explorer → **Send with bb1** (on Windows 11 under **Show more options**), or right-click bb1's icon → **Send files to**. The other computer only needs bb1 open; you don't have to be connected. What comes in is saved in `Downloads\bb1` (Settings → Files). How it works: [0007](../../docs/decisions/0007-file-transfer.md); `src/core/files.rs`, `filestore.rs`.
+
 **Game controllers.** Plug a controller into the PC you're watching from (DualSense, DualShock 4, Xbox, Switch Pro; a DualShock 3 needs Sony's driver or [DsHidMini](https://github.com/nefarius/DsHidMini)). While the stream window is in front it plays on the host as an Xbox 360 controller, one per controller (up to four), with rumble. In the background, the host sees it centred with nothing pressed. The host's owner turns on **Controller** for you in their Sharing panel. A Windows host needs the ViGEmBus driver: Settings → Sharing → Game controllers → **Install driver** downloads its official installer (github.com/nefarius/ViGEmBus). A Mac host ignores controllers.
 
 Logs: `%LOCALAPPDATA%\bb1\Logs\client.log` (sharing logs there too), also readable from your other devices on the same Tailscale account: `scripts/bb1-logs.sh pc client.log` (port 47802). While connected, every line also goes to the Mac's log (`~/Library/Logs/bb1/host.log`, prefixed `[windows]`). Pairings and settings: `%APPDATA%\bb1`.
@@ -93,6 +95,10 @@ No signing, root or kernel module needed.
 - Sound, clipboard (text and pictures, not password-manager copies) and game controllers (SDL3: Xbox, PlayStation, Switch Pro) go along. Which key is ⌘ is in the main window's settings.
 - The title bar shows frame rate, bitrate, round trip and how far behind the picture is.
 
+**Files:** drag them onto the stream window or bb1's own window, click bb1's icon in the bar → **Send files to**, or right-click them in your file manager → **Send with bb1** (GNOME Files, under Scripts if `nautilus-python` isn't installed; Dolphin, Nemo and Thunar). `bb1 send FILE…` does the same. What comes in is saved in `~/Downloads/bb1` (Settings → Files). With a firewall, let TCP port 47803 in; `install-linux.sh` says how.
+
+**In the bar:** bb1 has an icon there if your desktop shows them (GNOME needs the AppIndicator extension). With it, bb1 keeps running when you close its window, so it can still be reached and sent files.
+
 **Sharing this computer:** tick **Share … with my other computers** in the main window, or run `bb1 --host` (no window; pairing codes in the terminal and as notifications). The first time, the desktop asks to share the screen and allow remote control: choose the screen and allow it. bb1 keeps that permission (a restore token in `~/.config/bb1/portal-restore-token`), so it doesn't ask again. Macs list a Linux computer on the home network (Bonjour), and on Tailscale once the Mac app is rebuilt with this change (until then, type its Tailscale IP or name).
 
 | Part | Linux |
@@ -107,7 +113,7 @@ No signing, root or kernel module needed.
 
 Settings and pairings: `~/.config/bb1`. Logs: `~/.local/state/bb1` (`client.log`, `host.log`). `bb1 --host --synthetic` shares a moving test picture without the portal (for testing with `bb1-probe`).
 
-Not yet on Linux: in-app updates and release builds (build it from source), sharing game controllers *into* a Linux host, the clipboard on a Linux host, choosing another screen while sharing (the portal dialog picks one), and keeping bb1 by the clock (closing the main window stops sharing; `bb1 --host` doesn't need a window).
+Not yet on Linux: in-app updates and release builds (build it from source), sharing game controllers *into* a Linux host, the clipboard on a Linux host, choosing another screen while sharing (the portal dialog picks one).
 
 ## Not yet
 

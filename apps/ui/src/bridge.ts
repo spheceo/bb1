@@ -8,7 +8,7 @@
 // In a plain browser (bun run dev) there's no app: a mock with sample computers stands in, so the
 // UI can be designed without building anything.
 
-import type { Command, Page, State } from "./types";
+import type { Command, DropEvent, Page, State } from "./types";
 import { startMock } from "./mock";
 import { sampleScreen } from "./samples";
 
@@ -21,6 +21,8 @@ declare global {
     bb1Receive?: (message: { type: "state"; state: State }) => void;
     /** The app opens one of the page's pages (Settings from the menu bar). App.tsx sets it. */
     bb1Show?: (page: Page) => void;
+    /** Files are dragged over the window, or dropped on it. Files.tsx sets it. */
+    bb1Drop?: (e: DropEvent) => void;
   }
 }
 

@@ -6,7 +6,7 @@ import { send } from "./bridge";
 import { Dialog, Modal, Segmented, Toggle } from "./controls";
 import type { ModifierLayout, State } from "./types";
 
-type Tab = "sharing" | "sound" | "connecting" | "app";
+type Tab = "sharing" | "files" | "sound" | "connecting" | "app";
 
 export function noun(state: State) {
   return state.platform === "mac" ? "Mac" : state.platform === "windows" ? "PC" : "computer";
@@ -16,6 +16,7 @@ export function SettingsPanel({ state, setSharing, leaving, onClose }: { state: 
   const [tab, setTab] = useState<Tab>("sharing");
   const [forgetting, setForgetting] = useState(false);
   const tabs: [Tab, string][] = [["sharing", "Sharing"]];
+  if (state.files) tabs.push(["files", "Files"]);
   if (state.mutedApps) tabs.push(["sound", "Sound"]);
   if (state.platform !== "mac") tabs.push(["connecting", "Connecting"]);
   tabs.push(["app", state.app ? "App" : "Updates"]);
@@ -32,6 +33,7 @@ export function SettingsPanel({ state, setSharing, leaving, onClose }: { state: 
         </nav>
         <div className="settings-page" key={tab}>
           {tab === "sharing" && <SharingTab state={state} setSharing={setSharing} onForgetAll={() => setForgetting(true)} />}
+          {tab === "files" && state.files && <FilesTab state={state} files={state.files} />}
           {tab === "sound" && <SoundTab state={state} />}
           {tab === "connecting" && <ConnectingTab state={state} />}
           {tab === "app" && <AppTab state={state} />}
@@ -62,7 +64,7 @@ function SharingTab({ state, setSharing, onForgetAll }: { state: State; setShari
   const sharing = state.sharing.state === "on" || state.sharing.state === "starting";
   const shareDetail = sharing
     ? state.platform === "linux"
-      ? "On while bb1 is open"
+      ? "On while bb1 is running"
       : state.app?.openAtLogin
         ? "On, and starts at login"
         : "On"
@@ -114,6 +116,34 @@ function SharingTab({ state, setSharing, onForgetAll }: { state: State; setShari
         )}
       </Section>
     </>
+  );
+}
+
+function FilesTab({ state, files }: { state: State; files: NonNullable<State["files"]> }) {
+  const on = state.settings.receiveFiles ?? true;
+  return (
+    <Section title="Files from your other computers" detail="Whoever can connect here without a code can also send files, while bb1 is open.">
+      <Row title="Receive files" detail={on ? "They’re only saved, never opened" : "Nobody can send files here"}>
+        <Toggle label="Receive files" on={on} onChange={(receiveFiles) => send({ cmd: "setSettings", settings: { receiveFiles } })} />
+      </Row>
+      <Row title="Save in" detail={files.folder}>
+        <div className="row-buttons">
+          {!files.isDefault && (
+            <button className="button quiet small" onClick={() => send({ cmd: "resetFolder" })}>
+              Reset
+            </button>
+          )}
+          <button className="button quiet small" onClick={() => send({ cmd: "chooseFolder" })}>
+            Change…
+          </button>
+        </div>
+      </Row>
+      <Row title="Received files">
+        <button className="button quiet small" onClick={() => send({ cmd: "openFolder" })}>
+          Open folder
+        </button>
+      </Row>
+    </Section>
   );
 }
 
@@ -170,20 +200,22 @@ function AppTab({ state }: { state: State }) {
           <Row title="Open at login">
             <Toggle label="Open at login" on={state.app.openAtLogin} onChange={(on) => send({ cmd: "setApp", app: { openAtLogin: on } })} />
           </Row>
-          <Row title="Keep running when closed" detail="In the menu bar">
+          <Row title="Keep running when closed" detail={state.platform === "mac" ? "In the menu bar" : "In the bar, if your desktop has one"}>
             <Toggle label="Keep running when closed" on={state.app.keepRunning} onChange={(on) => send({ cmd: "setApp", app: { keepRunning: on } })} />
           </Row>
-          <Row title="Dock icon">
-            <Segmented<"always" | "open" | "never">
-              value={state.app.dock}
-              options={[
-                ["always", "Always"],
-                ["open", "While open"],
-                ["never", "Never"],
-              ]}
-              onChange={(v) => send({ cmd: "setApp", app: { dock: v } })}
-            />
-          </Row>
+          {state.app.dock && (
+            <Row title="Dock icon">
+              <Segmented<"always" | "open" | "never">
+                value={state.app.dock}
+                options={[
+                  ["always", "Always"],
+                  ["open", "While open"],
+                  ["never", "Never"],
+                ]}
+                onChange={(v) => send({ cmd: "setApp", app: { dock: v } })}
+              />
+            </Row>
+          )}
         </Section>
       )}
       <Section title="Updates" detail={state.platform === "linux" ? "On Linux, bb1 is built from source for now." : undefined}>

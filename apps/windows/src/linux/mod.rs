@@ -1,6 +1,7 @@
 //! The Linux app: the same bb1 as on Windows (src/win, src/host), built on Linux's parts.
 //!
-//! - Main window (ui.rs, egui): your computers, connect, share this computer.
+//! - Main window (ui.rs): your computers, connect, share this computer, files. Its icon in the bar (tray.rs),
+//!   and what other bb1 processes ask of it (ipc.rs).
 //! - Stream window (stream.rs, SDL3): the other computer's screen, keyboard grab on Wayland and X11.
 //!   It runs as its own process (`bb1 --stream`), started by the main window.
 //! - Decoder (decoder.rs): FFmpeg's libavcodec, on the GPU (NVIDIA through CUDA, else VA-API) or CPU.
@@ -13,6 +14,7 @@ mod capture;
 mod decoder;
 mod encoder;
 mod input;
+pub mod ipc;
 mod portal;
 pub mod sharing;
 
@@ -25,4 +27,5 @@ pub fn init_libraries() {
     });
 }
 pub mod stream;
+pub mod tray;
 pub mod ui;

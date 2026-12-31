@@ -32,6 +32,30 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_bb1._tcp</string>
+		<string>_bb1-files._tcp</string>
+	</array>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>bb1 saves files from your other computers in Downloads, unless you pick another folder.</string>
+	<!-- "Send with bb1" on files in Finder: AppDelegate.sendWithBB1. -->
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Send with bb1</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>sendWithBB1</string>
+			<key>NSPortName</key>
+			<string>bb1</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+		</dict>
 	</array>
 </dict>
 </plist>

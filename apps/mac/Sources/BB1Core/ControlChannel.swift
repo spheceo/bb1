@@ -15,6 +15,8 @@ public final class ControlChannel {
         case tailscale
         /// First-time pairing: the host shows a 6-digit code; `askCode` gets it from the user.
         case code
+        /// Files only: the other computer is the one that connects here, and signs in with this.
+        case host(secret: Data)
 
         public var mode: String {
             switch self {
@@ -22,6 +24,7 @@ public final class ControlChannel {
             case .device: return "device"
             case .tailscale: return "tailscale"
             case .code: return "code"
+            case .host: return "host"
             }
         }
     }
@@ -84,12 +87,18 @@ public final class ControlChannel {
     public private(set) var peerBuild = 0
     /// Host: the codecs the client can decode (nil = any; every Mac client).
     public private(set) var peerCodecs: [String]?
-    /// Client: set before `start()`. Host: what the client said it connected for ("update", or nil to stream).
+    /// What else the other side can do.
+    public private(set) var peerFeatures: [String] = []
+    /// Client: set before `start()`. Host: what the client said it connected for ("update", "files", or nil to stream).
     public var purpose: String?
     /// Client side: waiting for the user to type a pairing code (don't time out).
     public private(set) var awaitingCode = false
     public var onAuthenticated: ((SessionKeys) -> Void)?
     public var onMessage: ((ControlMessage) -> Void)?
+    /// A frame that isn't a message (those start with "{"): files' contents.
+    public var onBinary: ((Data) -> Void)?
+    /// Client: who answered, before signing in. Returning false ends it there.
+    public var onHello: ((HostHello) -> Bool)?
     public var onClose: ((CloseReason) -> Void)?
 
     public init(connection: NWConnection, role: Role, queue: DispatchQueue) {
@@ -98,12 +107,12 @@ public final class ControlChannel {
         self.queue = queue
     }
 
-    public static func tcpParameters() -> NWParameters {
+    public static func tcpParameters(_ service: NWParameters.ServiceClass = .responsiveData) -> NWParameters {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.connectionTimeout = 5
         let params = NWParameters(tls: nil, tcp: tcp)
-        params.serviceClass = .responsiveData
+        params.serviceClass = service
         return params
     }
 
@@ -120,7 +129,8 @@ public final class ControlChannel {
                     self.writePlain(.clientHello(ClientHello(version: BB1.protocolVersion, nonce: self.clientNonce, name: name,
                                                              deviceId: deviceId, mode: auth.mode,
                                                              ecdhPub: eph.publicKey.rawRepresentation,
-                                                             appBuild: BB1.build, purpose: self.purpose)))
+                                                             appBuild: BB1.build, purpose: self.purpose,
+                                                             features: BB1.features)))
                 }
             case .waiting(let error):
                 self.close(.closed("can't reach host (\(error.localizedDescription))"))
@@ -147,6 +157,24 @@ public final class ControlChannel {
         }
     }
 
+    /// Sends a frame that isn't a message. `done` (on `queue`) when the network has taken it, or never will.
+    public func sendBinary(_ plain: Data, done: @escaping () -> Void) {
+        queue.async { [weak self] in
+            guard let self, !self.closed, let sealed = try? self.sendSealer?.seal(plain) else { done(); return }
+            self.write(sealed, done: done)
+        }
+    }
+
+    /// Our last word is sent: let the other side hang up. Closing first, with its data still coming in,
+    /// could lose that word.
+    public func finish(within seconds: Double = 8) {
+        queue.async { [self] in
+            guard !closed else { return }
+            connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
+            queue.asyncAfter(deadline: .now() + seconds) { self.close(.closed("done")) }
+        }
+    }
+
     public func close(_ reason: CloseReason) {
         guard !closed else { return }
         closed = true
@@ -154,6 +182,8 @@ public final class ControlChannel {
         onClose?(rejection.map { .rejected($0) } ?? reason)
         onClose = nil
         onMessage = nil
+        onBinary = nil
+        onHello = nil
         onAuthenticated = nil
     }
 
@@ -170,11 +200,12 @@ public final class ControlChannel {
         write(body)
     }
 
-    private func write(_ body: Data) {
+    private func write(_ body: Data, done: (() -> Void)? = nil) {
         var frame = Data(capacity: body.count + 4)
         frame.appendLE(UInt32(body.count))
         frame.append(body)
         connection.send(content: frame, completion: .contentProcessed { [weak self] error in
+            done?()
             if let error { self?.close(.closed("send failed (\(error.localizedDescription))")) }
         })
     }
@@ -201,7 +232,9 @@ public final class ControlChannel {
                     self.close(.closed("message failed authentication"))
                     return
                 }
-                if let message = try? self.decoder.decode(ControlMessage.self, from: plain) {
+                if self.keys != nil, plain.first != UInt8(ascii: "{") {
+                    self.onBinary?(plain)
+                } else if let message = try? self.decoder.decode(ControlMessage.self, from: plain) {
                     self.handle(message)
                 } else if self.keys == nil {
                     self.close(.closed("bad handshake message"))
@@ -241,6 +274,7 @@ public final class ControlChannel {
             peerVersion = hello.version
             peerBuild = hello.appBuild ?? 0
             peerCodecs = hello.codecs
+            peerFeatures = hello.features ?? []
             purpose = hello.purpose
             guard hello.version >= 4, let clientPub = hello.ecdhPub else {
                 // Version 1–3 client: the old pairing-key handshake.
@@ -284,6 +318,13 @@ public final class ControlChannel {
             peerVersion = hello.version
             peerBuild = hello.appBuild ?? 0
             peerId = hello.hostId ?? ""
+            peerFeatures = hello.features ?? []
+            if let onHello, !onHello(hello) { close(.closed("only asking")); return }
+            // An older one would take this for a new viewer, and end the stream it has: leave before signing in.
+            if purpose == "files", !peerFeatures.contains("files") {
+                close(.rejected("bb1 on \(hello.name) is too old to get files. Update it there first"))
+                return
+            }
             guard hello.version >= 4, let hostPub = hello.ecdhPub, let eph = ephemeral,
                   let hostKey = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: hostPub),
                   let shared = try? eph.sharedSecretFromKeyAgreement(with: hostKey) else {
@@ -320,7 +361,7 @@ public final class ControlChannel {
             }
             switch auth {
             case .legacyKey(let key): finish(key.bytes)
-            case .device(let secret): finish(secret)
+            case .device(let secret), .host(let secret): finish(secret)
             case .tailscale: finish(Data())
             case .code:
                 awaitingCode = true
@@ -365,7 +406,8 @@ public final class ControlChannel {
                                             hostId: hostId, mode: authMode)
         let proof = secret.isEmpty ? Data() : HandshakeV4.proof(secret: secret, side: "host", transcript: transcript)
         writePlain(.hostHello(HostHello(version: BB1.protocolVersion, nonce: hostNonce, proof: proof, name: name,
-                                        hostId: hostId, ecdhPub: eph.publicKey.rawRepresentation, appBuild: BB1.build)))
+                                        hostId: hostId, ecdhPub: eph.publicKey.rawRepresentation, appBuild: BB1.build,
+                                        features: BB1.features)))
     }
 
     private func install(_ k: SessionKeys, host: Bool) {

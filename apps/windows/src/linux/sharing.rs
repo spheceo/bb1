@@ -2,6 +2,7 @@
 //! (capture.rs), the encoder (encoder.rs), input (input.rs) and sound (audio_in.rs) to the protocol
 //! host in core/host.rs, which Mac, Windows and Linux clients already speak.
 
+use crate::core::files::Files;
 use crate::core::host::{Encoded, Host, HostConfig, HostEvents, InputBackend, VideoBackend};
 use crate::core::proto::*;
 use crate::core::store;
@@ -155,12 +156,13 @@ pub struct Sharing {
 impl Sharing {
     /// Start sharing: asks the desktop for the screen and remote input (a dialog the first time),
     /// then listens for viewers. `synthetic`: a moving test picture instead (no portal).
-    pub fn start(events: Arc<dyn HostEvents>, settings: &store::Settings, synthetic: bool) -> Result<Sharing, String> {
+    pub fn start(events: Arc<dyn HostEvents>, settings: &store::Settings, synthetic: bool, files: Option<Files>) -> Result<Sharing, String> {
         crate::linux::init_libraries();
         let name = store::device_name();
         let mut cfg = HostConfig::new(&name, &store::device_id());
         cfg.allow_tailscale = settings.allow_tailscale;
         cfg.allow_pairing = settings.allow_pairing;
+        cfg.files = files;
         if let Some(port) = std::env::var("BB1_PORT").ok().and_then(|p| p.parse().ok()) {
             cfg.control_port = port;
             cfg.video_port = port + 1;

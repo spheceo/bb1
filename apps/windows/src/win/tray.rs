@@ -1,13 +1,13 @@
 //! bb1's icon in the notification area by the clock, like the Mac's menu bar item. Click it to open
 //! Your Macs; its menu shares this PC (host/server.rs), says who's watching, shows a pairing code,
-//! and quits bb1. Closing Your Macs leaves bb1 running here.
+//! sends files, and quits bb1. Closing Your Macs leaves bb1 running here.
 
-use crate::core::host::{Access, HostEvents, Viewer};
+use crate::core::host::{Access, Host, HostEvents, Viewer};
 use crate::host::server::Sharing;
 use crate::logi;
-use crate::win::app;
+use crate::win::{app, files};
 use crate::win::util::wide;
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -26,6 +26,8 @@ struct View {
 static VIEW: Mutex<Option<View>> = Mutex::new(None);
 static SHARING: Mutex<Option<Sharing>> = Mutex::new(None);
 static HWND_TRAY: AtomicIsize = AtomicIsize::new(0);
+/// The last notification was about files.
+static ABOUT_FILES: AtomicBool = AtomicBool::new(false);
 
 const WM_TRAY: u32 = WM_APP + 41;
 const WM_REFRESH: u32 = WM_APP + 42;
@@ -36,6 +38,9 @@ const CMD_SHARE: usize = 2;
 const CMD_DISCONNECT: usize = 3;
 const CMD_CANCEL_PAIRING: usize = 4;
 const CMD_QUIT: usize = 5;
+const CMD_RECEIVED: usize = 6;
+/// "Send files to": one for each computer.
+const CMD_SEND_FIRST: usize = 100;
 
 fn view<R>(f: impl FnOnce(&mut View) -> R) -> R {
     f(VIEW.lock().unwrap().get_or_insert_with(View::default))
@@ -49,6 +54,10 @@ fn sharing() -> bool {
 
 pub fn is_sharing() -> bool {
     sharing()
+}
+
+pub fn host() -> Option<Host> {
+    SHARING.lock().unwrap().as_ref().map(|s| s.host().clone())
 }
 
 /// Why sharing didn't start, if it didn't.
@@ -192,7 +201,7 @@ fn set_sharing(on: bool, remember: bool) {
         return;
     }
     if on {
-        match Sharing::start(Arc::new(Events), &app::settings()) {
+        match Sharing::start(Arc::new(Events), &app::settings(), files::engine()) {
             Ok(s) => {
                 *SHARING.lock().unwrap() = Some(s);
                 view(|v| v.problem = None);
@@ -283,6 +292,17 @@ fn update_tip() {
 
 /// A Windows notification from the icon.
 pub fn notify(title: &str, text: &str) {
+    ABOUT_FILES.store(false, Relaxed);
+    show_note(title, text);
+}
+
+/// About a transfer: a click on it shows what came.
+pub fn notify_about(title: &str, text: &str) {
+    ABOUT_FILES.store(true, Relaxed);
+    show_note(title, text);
+}
+
+fn show_note(title: &str, text: &str) {
     let h = HWND_TRAY.load(Relaxed);
     if h == 0 {
         return;
@@ -300,6 +320,7 @@ pub fn notify(title: &str, text: &str) {
 fn show_menu(hwnd: HWND) {
     let (viewers, pairing, problem) = view(|v| (v.viewers.clone(), v.pairing.clone(), v.problem.clone()));
     let on = sharing();
+    let to = files::recipients();
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let add = |flags: MENU_ITEM_FLAGS, id: usize, text: &str| {
@@ -308,6 +329,18 @@ fn show_menu(hwnd: HWND) {
         };
         add(MF_STRING, CMD_OPEN, "Open bb1");
         let _ = SetMenuDefaultItem(menu, CMD_OPEN as u32, 0);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        if let Some(t) = files::under_way() {
+            add(MF_STRING | MF_GRAYED, 0, &plain(&t));
+        }
+        if to.is_empty() {
+            add(MF_STRING | MF_GRAYED, 0, "Send files (no other computer has bb1 open)");
+        } else if let Ok(sub) = CreatePopupMenu() {
+            add_computers(sub, &to);
+            let t = wide("Send files to");
+            let _ = AppendMenuW(menu, MF_POPUP | MF_STRING, sub.0 as usize, PCWSTR(t.as_ptr()));
+        }
+        add(MF_STRING, CMD_RECEIVED, "Received files");
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         add(if on { MF_STRING | MF_CHECKED } else { MF_STRING }, CMD_SHARE, "Share this PC");
         if on {
@@ -342,8 +375,51 @@ fn show_menu(hwnd: HWND) {
             }
             CMD_CANCEL_PAIRING => cancel_pairing(),
             CMD_QUIT => app::quit(),
-            _ => {}
+            CMD_RECEIVED => {
+                files::command(&serde_json::json!({ "cmd": "openFolder" }));
+            }
+            c => {
+                if let Some((id, _)) = c.checked_sub(CMD_SEND_FIRST).and_then(|i| to.get(i)) {
+                    files::command(&serde_json::json!({ "cmd": "pickFiles", "to": id }));
+                }
+            }
         }
+    }
+}
+
+/// A menu takes "&" for the letter to underline.
+fn plain(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
+fn add_computers(menu: HMENU, to: &[(String, String)]) {
+    for (i, (_, name)) in to.iter().enumerate() {
+        let t = wide(&plain(name));
+        unsafe {
+            let _ = AppendMenuW(menu, MF_STRING, CMD_SEND_FIRST + i, PCWSTR(t.as_ptr()));
+        }
+    }
+}
+
+/// Without the page (no WebView2): a menu asks which computer files go to. None: never mind.
+pub fn ask_who() -> Option<String> {
+    let to = files::recipients();
+    let hwnd = HWND(HWND_TRAY.load(Relaxed) as _);
+    if to.is_empty() {
+        notify("Nowhere to send that", "No other computer has bb1 open.");
+        return None;
+    }
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        let t = wide("Send to");
+        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(t.as_ptr()));
+        add_computers(menu, &to);
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let _ = SetForegroundWindow(hwnd);
+        let choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, Some(0), hwnd, None);
+        let _ = DestroyMenu(menu);
+        to.get((choice.0 as usize).checked_sub(CMD_SEND_FIRST)?).map(|(id, _)| id.clone())
     }
 }
 
@@ -356,6 +432,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match (lparam.0 & 0xFFFF) as u32 {
                 NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONUP => crate::win::connect::show(""),
                 WM_CONTEXTMENU | WM_RBUTTONUP => show_menu(hwnd),
+                NIN_BALLOONUSERCLICK if ABOUT_FILES.load(Relaxed) => files::show_notified(),
+                NIN_BALLOONUSERCLICK => crate::win::connect::show(""),
                 _ => {}
             }
             LRESULT(0)

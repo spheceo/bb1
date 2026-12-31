@@ -72,6 +72,11 @@ final class VideoView: NSView {
     let displayLayer = AVSampleBufferDisplayLayer()
     private let overlay = OverlayCard()
     private let waiting = WaitingLayer()
+    /// Files on their way over this window, and the transfer after that.
+    let drops = DropOverlay()
+    /// Who files dropped here go to (nil: nobody right now), and the ones that were.
+    var dropName: () -> String? = { nil }
+    var onDropped: (([String]) -> Void)?
     private var overlayText: NSAttributedString?
     private let blankCursor = NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
 
@@ -107,6 +112,8 @@ final class VideoView: NSView {
         layer!.addSublayer(displayLayer)
         layer!.addSublayer(overlay)
         layer!.addSublayer(waiting)
+        layer!.addSublayer(drops.layer)
+        registerForDraggedTypes(DroppedFiles.types)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -122,6 +129,7 @@ final class VideoView: NSView {
         let scale = window?.backingScaleFactor ?? 2
         overlay.contentsScale = scale
         waiting.contentsScale = scale
+        drops.contentsScale = scale
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -137,6 +145,7 @@ final class VideoView: NSView {
         let size = overlay.set(overlayText, maxWidth: min(bounds.width - 32, 600))
         overlay.frame = CGRect(x: 16, y: bounds.height - 16 - size.height, width: size.width, height: size.height)
         waiting.frame = bounds
+        drops.layout(bounds)
         CATransaction.commit()
         window?.invalidateCursorRects(for: self)
     }
@@ -170,6 +179,22 @@ final class VideoView: NSView {
                                           attributes: [.font: font, .foregroundColor: color, .paragraphStyle: spaced]))
         }
         return out
+    }
+
+    // MARK: Files dropped here
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let name = dropName(), DroppedFiles.count(sender) > 0 else { return [] }
+        drops.drag(to: name)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { drops.isOver ? .copy : [] }
+    override func draggingExited(_ sender: NSDraggingInfo?) { drops.drag(to: nil) }
+    override func draggingEnded(_ sender: NSDraggingInfo) { drops.drag(to: nil) }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        DroppedFiles.take(sender) { [weak self] in self?.onDropped?($0) }
     }
 
     // MARK: Cursor
@@ -355,6 +380,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
     private var observers: [NSObjectProtocol] = []
     /// In the title bar: this Mac's microphone on or off there, in sight for as long as it's on.
     private let micButton = NSButton()
+    private let sendButton = NSButton()
     private var micStatus = MicStatus.off
 
     init(target: ClientTarget) {
@@ -407,6 +433,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
         connection.onStatus = { [weak self] text, connected in
             guard let self else { return }
             self.connected = connected
+            if connected { self.showTransfers() }
             self.onUpdate?(text, connected, nil)
             self.view.setWaiting(connected ? nil : text)
             if connected {
@@ -457,6 +484,18 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
         }
         connection.onMic = { [weak self] status in self?.micChanged(status) }
         connection.onDisplays = { [weak self] d in self?.displays = d }
+        connection.onFileWaiting = { [weak connection] offer, route in
+            guard let connection else { return }
+            FileDesk.shared.files.fetch(offer, from: route, name: FileDesk.name(of: connection))
+        }
+        view.dropName = { [weak self] in
+            guard let self, self.connected else { return nil }
+            return FileDesk.name(of: self.connection)
+        }
+        view.onDropped = { [weak self] in self?.sendFiles($0) }
+        observers.append(NotificationCenter.default.addObserver(forName: FileDesk.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.showTransfers()
+        })
         connection.onEnded = { [weak self] reason in
             self?.endReason = reason
             self?.close()
@@ -491,7 +530,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
                 self?.updateCaptureState()
             })
         }
-        addMicButton()
+        addTitleButtons()
         updateTitle()
     }
 
@@ -672,18 +711,49 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
         flash(settings.sound ? "Sound on" : "Sound muted")
     }
 
+    // MARK: Files
+
+    @objc func pickFiles() {
+        guard connected else { flash("Not connected right now"); return }
+        FileDesk.shared.pick(for: FileDesk.name(of: connection)) { [weak self] in self?.sendFiles($0) }
+    }
+
+    private func sendFiles(_ paths: [String]) {
+        guard !ended, !paths.isEmpty else { return }
+        FileDesk.shared.files.send(paths, to: FileDesk.shared.recipient(for: connection))
+    }
+
+    /// What's going to this computer, or coming from it, in the corner.
+    private func showTransfers() {
+        guard !connection.peer.get.name.isEmpty else { return } // not connected yet
+        let all = FileDesk.shared.files.transfers, there = FileDesk.name(of: connection)
+        view.drops.show(all.filter { $0.peer == there })
+    }
+
     // MARK: Microphone
 
-    private func addMicButton() {
+    private func addTitleButtons() {
         micButton.isBordered = false
         micButton.imagePosition = .imageOnly
         micButton.target = self
         micButton.action = #selector(toggleMic)
         micButton.refusesFirstResponder = true
-        micButton.frame = NSRect(x: 0, y: 0, width: 36, height: 28)
+        micButton.frame = NSRect(x: 36, y: 0, width: 36, height: 28)
+        micButton.autoresizingMask = [.height]
+        sendButton.isBordered = false
+        sendButton.imagePosition = .imageOnly
+        sendButton.target = self
+        sendButton.action = #selector(pickFiles)
+        sendButton.refusesFirstResponder = true
+        sendButton.frame = NSRect(x: 0, y: 0, width: 36, height: 28)
+        sendButton.autoresizingMask = [.height]
+        let tip = "Send files to \(MacNames.display(target.label)). You can also drop them on the picture."
+        sendButton.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: tip)
+        sendButton.contentTintColor = NSColor.white.withAlphaComponent(0.5)
+        sendButton.toolTip = tip
         let accessory = NSTitlebarAccessoryViewController()
-        accessory.view = NSView(frame: micButton.frame)
-        micButton.autoresizingMask = [.width, .height]
+        accessory.view = NSView(frame: NSRect(x: 0, y: 0, width: 72, height: 28))
+        accessory.view.addSubview(sendButton)
         accessory.view.addSubview(micButton)
         accessory.layoutAttribute = .trailing
         window.addTitlebarAccessoryViewController(accessory)
@@ -872,6 +942,7 @@ final class StreamWindowController: NSObject, NSWindowDelegate {
         let soundAvailable = connection.hostHasSound
         items.append(item(soundAvailable ? "Mute Sound" : "Mute Sound (host needs updating)", #selector(toggleSound),
                           on: !settings.sound, enabled: soundAvailable))
+        items.append(item("Send Files…", #selector(pickFiles), key: "o", enabled: connected))
         items.append(item("Use This Mac's Mic There", #selector(toggleMic), on: micIsOn, enabled: connected))
         items.append(item("Show Stats", #selector(toggleStats), key: "i", on: showStats))
         items.append(.separator())

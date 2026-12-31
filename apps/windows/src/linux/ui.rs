@@ -12,23 +12,35 @@
 //! closed (WindowCommand).
 //!
 //! The stream runs in its own process (stream.rs), which reports over its stdout and gets pairing
-//! codes on its stdin.
+//! codes and the transfer to show on its stdin.
+//!
+//! Files (core/files.rs) come and go from this process, whether or not a stream is running. While its icon
+//! is in the bar (tray.rs), closing the window only hides it.
 
 use crate::core::directory::Directory;
-use crate::core::host::{Access, HostEvents};
+use crate::core::filedesk::{Desk, Desktop};
+use crate::core::files::{FileEvents, Files, FilesConfig, Transfer};
+use crate::core::host::{Access, Host, HostEvents};
+use crate::core::overlay;
+use crate::core::proto::FileOffer;
+use crate::core::recipients;
 use crate::core::store::{self, Settings};
 use crate::linux::sharing::Sharing;
+use crate::linux::tray::{self, Pick, Tray};
+use crate::linux::{ipc, portal};
 use crate::logi;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::io::{BufRead, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Icon, ResizeDirection, Theme, WindowBuilder};
-use wry::WebViewBuilder;
+use wry::{DragDropEvent, WebViewBuilder};
 use wry::http::{Response, header::CONTENT_TYPE};
 
 #[cfg(bb1_ui)]
@@ -43,6 +55,11 @@ enum UserEvent {
     /// Something changed: send the state to the page.
     Push,
     Window(WindowCommand),
+    /// Bring the window up.
+    Show,
+    /// Files over the window, or let go there.
+    Drag(DragDropEvent),
+    Picked(Pick),
 }
 
 /// What a title bar would do, asked for by the page.
@@ -78,6 +95,9 @@ fn resize_direction(edge: &str) -> Option<ResizeDirection> {
 /// The stream window's process, and what it last said.
 struct StreamProc {
     label: String,
+    address: String,
+    /// What it was last told about transfers.
+    transfers: Vec<overlay::Shown>,
     child: Child,
     stdin: Option<ChildStdin>,
     status: String,
@@ -99,12 +119,27 @@ struct Model {
     share: Share,
     pairing: Option<(String, String)>,
     me: String,
+    desk: Desk,
+}
+
+impl Model {
+    fn host(&self) -> Option<Host> {
+        if let Share::On(s) = &self.share { Some(s.host().clone()) } else { None }
+    }
+
+    /// Transfers keep out of a stream's way.
+    fn note_streaming(&self) {
+        let watched = self.host().is_some_and(|h| !h.viewers().is_empty());
+        self.desk.files.set_streaming(watched || self.stream.as_ref().is_some_and(|s| s.connected));
+    }
 }
 
 type Shared = Arc<Mutex<Model>>;
 
 struct UiHostEvents {
     model: Shared,
+    files: Files,
+    watching: Arc<AtomicBool>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -118,12 +153,108 @@ impl HostEvents for UiHostEvents {
         self.model.lock().unwrap().pairing = None;
         let _ = self.proxy.send_event(UserEvent::Push);
     }
-    fn viewers_changed(&self, _names: &[String]) {
+    fn viewers_changed(&self, names: &[String]) {
+        // (Not through the model: this can come from inside a call that holds it.)
+        self.files.set_streaming(!names.is_empty() || self.watching.load(Relaxed));
         let _ = self.proxy.send_event(UserEvent::Push);
     }
 }
 
-pub fn run() {
+struct UiFileEvents {
+    proxy: EventLoopProxy<UserEvent>,
+    /// The window's in front: it shows how a transfer went by itself.
+    focused: Arc<AtomicBool>,
+    /// So does the stream window.
+    watching: Arc<AtomicBool>,
+}
+
+impl FileEvents for UiFileEvents {
+    fn changed(&self) {
+        let _ = self.proxy.send_event(UserEvent::Push);
+    }
+    fn milestone(&self, t: &Transfer) {
+        let seen = self.focused.load(Relaxed) || (self.watching.load(Relaxed) && !t.incoming);
+        if t.over() && t.phase != crate::core::files::Phase::Cancelled && !seen {
+            crate::linux::app::notify_files(t);
+        }
+        self.changed();
+    }
+}
+
+/// The desktop's own file picker and file manager.
+struct LinuxDesktop;
+
+impl LinuxDesktop {
+    fn pick(title: &str, folder: bool, start: Option<PathBuf>, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
+        let title = title.to_string();
+        std::thread::spawn(move || match portal::pick(&title, folder, start.as_deref()) {
+            Ok(paths) if !paths.is_empty() => done(paths),
+            Ok(_) => {}
+            Err(e) => {
+                logi!("files: {e}");
+                crate::linux::app::notify("Couldn't open the file picker", "Drag files onto bb1's window instead.");
+            }
+        });
+    }
+}
+
+impl Desktop for LinuxDesktop {
+    fn pick_files(&self, title: &str, done: Box<dyn FnOnce(Vec<PathBuf>) + Send>) {
+        Self::pick(title, false, None, done);
+    }
+    fn pick_folder(&self, title: &str, start: &Path, done: Box<dyn FnOnce(PathBuf) + Send>) {
+        Self::pick(title, true, Some(start.into()), move |mut p| done(p.remove(0)));
+    }
+    fn show(&self, path: &Path) {
+        show_in_files(path);
+    }
+}
+
+/// Opens a folder, or the one a file is in (with it selected, where the file manager can).
+pub fn show_in_files(path: &Path) {
+    if path.is_dir() {
+        let _ = Command::new("xdg-open").arg(path).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        return;
+    }
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        let encoded: String = path.to_string_lossy().bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        let shown = zbus::blocking::Connection::session()
+            .and_then(|c| c.call_method(Some("org.freedesktop.FileManager1"), "/org/freedesktop/FileManager1", Some("org.freedesktop.FileManager1"), "ShowItems", &(vec![format!("file://{encoded}")], "")));
+        if shown.is_err() {
+            let _ = Command::new("xdg-open").arg(path.parent().unwrap_or(&path)).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        }
+    });
+}
+
+/// Starting at login: an entry in the desktop's autostart folder.
+fn autostart_path() -> PathBuf {
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    config.unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config")).join("autostart/bb1.desktop")
+}
+
+fn set_autostart(on: bool) {
+    let path = autostart_path();
+    if !on {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "bb1".into());
+    let entry = format!("[Desktop Entry]\nType=Application\nName=bb1\nComment=Your other computers can send files here\nExec=\"{exe}\" --background\nIcon=bb1\nTerminal=false\nX-GNOME-Autostart-enabled=true\n");
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&path, entry) {
+        logi!("ui: couldn't set up opening at login: {e}");
+    }
+}
+
+/// `background`: don't show the window yet. `waiting`: files to send, once a computer's picked.
+pub fn run(background: bool, waiting: Vec<PathBuf>) {
+    // Running already: that one comes forward.
+    if ipc::ask(&if background { json!({}) } else { json!({ "show": true }) }).is_some() {
+        return;
+    }
     // WebKitGTK's DMA-BUF renderer shows a blank or flickering window with NVIDIA's driver.
     if std::path::Path::new("/proc/driver/nvidia/version").exists() && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
@@ -137,11 +268,19 @@ pub fn run() {
         .with_theme(Some(Theme::Dark))
         .with_decorations(false)
         .with_window_icon(icon())
+        .with_visible(!background)
         .build(&event_loop)
         .expect("couldn't open bb1's window");
 
     let settings = Settings::load();
     let start_sharing = settings.sharing;
+    let (focused, watching) = (Arc::new(AtomicBool::new(!background)), Arc::new(AtomicBool::new(false)));
+    let files = Files::new(FilesConfig::from_settings(&settings), Arc::new(UiFileEvents { proxy: proxy.clone(), focused: focused.clone(), watching: watching.clone() }));
+    if let Err(e) = files.listen() {
+        logi!("files: {e}");
+    }
+    let desk = Desk::new(files);
+    desk.hold(waiting);
     let model: Shared = Arc::new(Mutex::new(Model {
         settings,
         stream: None,
@@ -149,7 +288,9 @@ pub fn run() {
         share: Share::Off,
         pairing: None,
         me: store::device_name(),
+        desk,
     }));
+    WATCHING.with(|w| *w.borrow_mut() = Some(watching));
     let p = proxy.clone();
     let directory = Directory::start(move || {
         let _ = p.send_event(UserEvent::Push);
@@ -179,6 +320,11 @@ pub fn run() {
                 Err(e) => logi!("ui: bad message from the page: {e}"),
             }
         });
+    let p = proxy.clone();
+    builder = builder.with_drag_drop_handler(move |e| {
+        let _ = p.send_event(UserEvent::Drag(e));
+        true
+    });
     builder = match std::env::var("BB1_UI_URL") {
         Ok(url) => builder.with_url(url),
         Err(_) => builder.with_url("bb1://localhost/"),
@@ -192,6 +338,15 @@ pub fn run() {
     if start_sharing {
         start_sharing_now(&model, &proxy);
     }
+    let p = proxy.clone();
+    let mut tray = Tray::start(move |pick| {
+        let _ = p.send_event(UserEvent::Picked(pick));
+    });
+    {
+        let (model, dir, proxy) = (model.clone(), directory.clone(), proxy.clone());
+        ipc::serve(move |v| asked(&v, &model, &dir, &proxy));
+    }
+    let mut dragged = 0;
     let tiling = tiling_desktop();
     let frame = move |maximized: bool| {
         if tiling {
@@ -208,9 +363,30 @@ pub fn run() {
         move || {
             let mut m = model.lock().unwrap();
             disconnect(&mut m);
+            m.desk.files.stop();
             if let Share::On(s) = std::mem::replace(&mut m.share, Share::Off) {
                 s.stop();
             }
+            ipc::stop_serving();
+        }
+    };
+    let state_of = model.clone();
+    // Closed: gone, or only out of sight while the icon in the bar is there to bring it back.
+    let close = {
+        let (model, directory) = (model.clone(), directory.clone());
+        move |window: &tao::window::Window, tray: &Option<Tray>| {
+            let mut m = model.lock().unwrap();
+            if !m.settings.keep_running || !tray.as_ref().is_some_and(|t| t.there()) {
+                return false;
+            }
+            window.set_visible(false);
+            directory.set_active(false);
+            if !m.settings.told_about_tray {
+                m.settings.told_about_tray = true;
+                m.settings.save();
+                crate::linux::app::notify("bb1 is still running", "It's in the bar, so your other computers can send files here. Its menu quits it.");
+            }
+            true
         }
     };
     let mut last_push = Instant::now() - Duration::from_secs(10);
@@ -218,10 +394,55 @@ pub fn run() {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1));
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                quit();
-                *control_flow = ControlFlow::Exit;
+                if !close(&window, &tray) {
+                    quit();
+                    *control_flow = ControlFlow::Exit;
+                }
             }
-            Event::WindowEvent { event: WindowEvent::Focused(on), .. } => directory.set_active(on),
+            Event::WindowEvent { event: WindowEvent::Focused(on), .. } => {
+                focused.store(on, Relaxed);
+                directory.set_active(on);
+            }
+            Event::UserEvent(UserEvent::Show) => {
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.set_focus();
+                directory.set_active(true);
+                directory.refresh_now();
+                let _ = proxy.send_event(UserEvent::Push);
+            }
+            Event::UserEvent(UserEvent::Picked(pick)) => {
+                let page = |c: Value| command(&state_of, &directory, &proxy, &c);
+                match pick {
+                    Pick::Open => {
+                        let _ = proxy.send_event(UserEvent::Show);
+                    }
+                    Pick::Send(id) => page(json!({ "cmd": "pickFiles", "to": id })),
+                    Pick::ReceivedFiles => page(json!({ "cmd": "openFolder" })),
+                    Pick::Share(on) => page(json!({ "cmd": "setSharing", "on": on })),
+                    Pick::Quit => {
+                        quit();
+                        *control_flow = ControlFlow::Exit;
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::Drag(e)) => {
+                let event = match e {
+                    DragDropEvent::Enter { paths, position: (x, y) } => {
+                        dragged = paths.len();
+                        json!({ "kind": "over", "x": x, "y": y, "count": dragged })
+                    }
+                    DragDropEvent::Over { position: (x, y) } => json!({ "kind": "over", "x": x, "y": y, "count": dragged }),
+                    DragDropEvent::Drop { paths, position: (x, y) } => {
+                        // Kept here first: the page answers with who it's for, or asks.
+                        state_of.lock().unwrap().desk.hold(paths);
+                        push(&webview, &state_of, &directory, frame(window.is_maximized()));
+                        json!({ "kind": "drop", "x": x, "y": y })
+                    }
+                    _ => json!({ "kind": "leave" }),
+                };
+                let _ = webview.evaluate_script(&format!("window.bb1Drop && window.bb1Drop({event})"));
+            }
             Event::UserEvent(UserEvent::Window(c)) => match c {
                 WindowCommand::Drag => {
                     let _ = window.drag_window();
@@ -232,8 +453,10 @@ pub fn run() {
                 WindowCommand::Zoom => window.set_maximized(!window.is_maximized()),
                 WindowCommand::Minimize => window.set_minimized(true),
                 WindowCommand::Close => {
-                    quit();
-                    *control_flow = ControlFlow::Exit;
+                    if !close(&window, &tray) {
+                        quit();
+                        *control_flow = ControlFlow::Exit;
+                    }
                 }
             },
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
@@ -241,10 +464,15 @@ pub fn run() {
             }
             Event::UserEvent(UserEvent::Push) => {
                 push(&webview, &model, &directory, frame(window.is_maximized()));
+                show_elsewhere(&model, &directory, &mut tray);
                 last_push = Instant::now();
             }
             Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) if last_push.elapsed() >= Duration::from_millis(900) => {
                 push(&webview, &model, &directory, frame(window.is_maximized()));
+                show_elsewhere(&model, &directory, &mut tray);
+                if !window.is_visible() {
+                    directory.set_active(false); // started in the background: nobody's looking
+                }
                 last_push = Instant::now();
             }
             _ => {}
@@ -252,7 +480,69 @@ pub fn run() {
     });
 }
 
+thread_local! {
+    /// The stream window is connected (UiFileEvents, UiHostEvents). Kept here for `connect`.
+    static WATCHING: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn watching() -> Arc<AtomicBool> {
+    WATCHING.with(|w| w.borrow().clone()).unwrap_or_default()
+}
+
+/// Another `bb1` asks something (ipc.rs).
+fn asked(v: &Value, model: &Shared, directory: &Directory, proxy: &EventLoopProxy<UserEvent>) -> Value {
+    if v.get("show").is_some() {
+        let _ = proxy.send_event(UserEvent::Show);
+    }
+    if let Some(paths) = v.get("send").and_then(Value::as_array) {
+        let paths: Vec<PathBuf> = paths.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
+        let (desk, host) = {
+            let m = model.lock().unwrap();
+            (m.desk.clone(), m.host())
+        };
+        match v.get("to").and_then(Value::as_str) {
+            Some(to) => {
+                let Some(r) = recipients::all(directory, host.as_ref()).into_iter().find(|r| r.id == to || r.name.eq_ignore_ascii_case(to)) else {
+                    return json!({ "error": format!("{to} isn't there. Is bb1 open on it?") });
+                };
+                desk.files.send(paths, r);
+            }
+            None => {
+                desk.hold(paths);
+                let _ = proxy.send_event(UserEvent::Show);
+            }
+        }
+    }
+    json!({ "ok": true })
+}
+
+/// How the transfers go, for the stream window and the icon in the bar.
+fn show_elsewhere(model: &Shared, directory: &Directory, tray: &mut Option<Tray>) {
+    let (transfers, host, sharing) = {
+        let mut m = model.lock().unwrap();
+        let transfers = m.desk.files.transfers();
+        let shown = overlay::Shown::list(&transfers);
+        if let Some(st) = m.stream.as_mut().filter(|st| st.connected && st.transfers != shown) {
+            if let Some(stdin) = st.stdin.as_mut() {
+                let _ = writeln!(stdin, "{}", json!({ "transfers": shown }));
+                let _ = stdin.flush();
+            }
+            st.transfers = shown;
+        }
+        (transfers, m.host(), !matches!(m.share, Share::Off | Share::Failed(_)))
+    };
+    let Some(tray) = tray else { return };
+    let status = transfers.iter().find(|t| !t.over()).map(|t| format!("{} {}, {:.0}%", if t.incoming { "Getting" } else { "Sending" }, t.name, t.fraction() * 100.0));
+    let to = recipients::all(directory, host.as_ref()).into_iter().map(|r| (r.id, r.name)).collect();
+    tray.show(tray::Shown { to, sharing, status });
+}
+
 fn icon() -> Option<Icon> {
+    let (rgba, w, h) = icon_rgba()?;
+    Icon::from_rgba(rgba, w, h).ok()
+}
+
+pub fn icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
     let mut reader = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../../res/bb1.png")[..])).read_info().ok()?;
     let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
@@ -260,7 +550,7 @@ fn icon() -> Option<Icon> {
         return None;
     }
     buf.truncate(info.width as usize * info.height as usize * 4);
-    Icon::from_rgba(buf, info.width, info.height).ok()
+    Some((buf, info.width, info.height))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -317,6 +607,7 @@ fn state(model: &Shared, directory: &Directory, frame: Value) -> Value {
         ),
     };
     let s = &m.settings;
+    let files = m.desk.state(directory, m.host().as_ref(), s);
     json!({
         "platform": "linux",
         "frame": frame,
@@ -345,7 +636,10 @@ fn state(model: &Shared, directory: &Directory, frame: Value) -> Value {
             "allowPairing": s.allow_pairing,
             "sharing": s.sharing,
             "nightly": s.nightly,
+            "receiveFiles": s.receive_files,
         },
+        "files": files,
+        "app": { "openAtLogin": autostart_path().exists(), "keepRunning": s.keep_running },
         "logDir": store::log_dir().display().to_string(),
         "pairedCount": crate::core::host::paired_device_count(),
     })
@@ -437,12 +731,25 @@ fn command(model: &Shared, directory: &Directory, proxy: &EventLoopProxy<UserEve
             flag("allowTailscale", &mut st.allow_tailscale);
             flag("allowPairing", &mut st.allow_pairing);
             flag("nightly", &mut st.nightly);
+            flag("receiveFiles", &mut st.receive_files);
             if let Some(l) = new.get("modifierLayout").and_then(Value::as_str) {
                 st.modifier_layout = l.to_string();
             }
             st.save();
             if let Share::On(sh) = &m.share {
                 sh.apply_settings(&m.settings);
+            }
+            m.desk.files.configure(FilesConfig::from_settings(&m.settings));
+        }
+        "setApp" => {
+            let app = c.get("app").cloned().unwrap_or_default();
+            if let Some(on) = app.get("openAtLogin").and_then(Value::as_bool) {
+                set_autostart(on);
+            }
+            if let Some(on) = app.get("keepRunning").and_then(Value::as_bool) {
+                let mut m = model.lock().unwrap();
+                m.settings.keep_running = on;
+                m.settings.save();
             }
         }
         "openLogs" => {
@@ -463,18 +770,41 @@ fn command(model: &Shared, directory: &Directory, proxy: &EventLoopProxy<UserEve
             }
             model.lock().unwrap().pairing = None;
         }
-        other => logi!("ui: unknown command {other}"),
+        other => {
+            let (desk, settings) = {
+                let m = model.lock().unwrap();
+                (m.desk.clone(), m.settings.clone())
+            };
+            let host = {
+                let model = model.clone();
+                move || model.lock().unwrap().host()
+            };
+            let (m, p) = (model.clone(), proxy.clone());
+            let save_in = move |folder: Option<String>| {
+                let mut m = m.lock().unwrap();
+                m.settings.files_folder = folder;
+                m.settings.save();
+                m.desk.files.configure(FilesConfig::from_settings(&m.settings));
+                let _ = p.send_event(UserEvent::Push);
+            };
+            if !desk.command(c, directory, host, &LinuxDesktop, &settings, save_in) {
+                logi!("ui: unknown command {other}");
+            }
+        }
     }
     let _ = proxy.send_event(UserEvent::Push);
 }
 
 fn start_sharing_now(model: &Shared, proxy: &EventLoopProxy<UserEvent>) {
     model.lock().unwrap().share = Share::Starting;
-    let (model, proxy) = (model.clone(), proxy.clone());
+    let (model, proxy, watching) = (model.clone(), proxy.clone(), watching());
     std::thread::spawn(move || {
-        let settings = model.lock().unwrap().settings.clone();
-        let events = Arc::new(UiHostEvents { model: model.clone(), proxy: proxy.clone() });
-        let result = Sharing::start(events, &settings, false);
+        let (settings, files) = {
+            let m = model.lock().unwrap();
+            (m.settings.clone(), m.desk.files.clone())
+        };
+        let events = Arc::new(UiHostEvents { model: model.clone(), files: files.clone(), watching, proxy: proxy.clone() });
+        let result = Sharing::start(events, &settings, false, Some(files));
         let mut m = model.lock().unwrap();
         match result {
             Ok(sharing) => {
@@ -512,13 +842,14 @@ fn connect(model: &Shared, proxy: &EventLoopProxy<UserEvent>, address: &str, lab
     let shown = if label.is_empty() { store::host_of(address) } else { label.to_string() };
     let pid = child.id();
     if let Some(out) = child.stdout.take() {
-        let (model, proxy) = (model.clone(), proxy.clone());
+        let (model, proxy, watching) = (model.clone(), proxy.clone(), watching());
         std::thread::spawn(move || {
             let mut ended = None;
             for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                 let Some(rest) = line.strip_prefix('@') else { continue };
                 let (kind, text) = rest.split_once(' ').unwrap_or((rest, ""));
                 let mut m = model.lock().unwrap();
+                let desk = m.desk.clone();
                 if let Some(st) = m.stream.as_mut().filter(|st| st.child.id() == pid) {
                     match kind {
                         "status" => {
@@ -529,6 +860,7 @@ fn connect(model: &Shared, proxy: &EventLoopProxy<UserEvent>, address: &str, lab
                         }
                         "connected" => {
                             st.connected = true;
+                            watching.store(true, Relaxed);
                             st.asking_code = None;
                             st.label = text.to_string();
                             st.status = "Connected".into();
@@ -537,14 +869,33 @@ fn connect(model: &Shared, proxy: &EventLoopProxy<UserEvent>, address: &str, lab
                         "paired" => st.status = format!("Paired with {text}"),
                         "notice" => st.status = text.to_string(),
                         "ended" => ended = Some(text.to_string()),
+                        // Dropped on its window.
+                        "files" => {
+                            let paths = serde_json::from_str::<Vec<PathBuf>>(text).unwrap_or_default();
+                            let to = recipients::host_at(&st.address, &st.label);
+                            if !paths.is_empty() {
+                                desk.files.send(paths, to);
+                            }
+                        }
+                        // The computer it shows has files for this one.
+                        "file-waiting" => {
+                            let w = serde_json::from_str::<Value>(text).unwrap_or_default();
+                            if let (Ok(offer), Some(address)) = (serde_json::from_value::<FileOffer>(w["offer"].clone()), w["address"].as_str()) {
+                                desk.files.fetch(offer, address);
+                            }
+                        }
                         _ => {}
                     }
                 }
+                m.note_streaming();
                 drop(m);
                 let _ = proxy.send_event(UserEvent::Push);
             }
             // The stream window closed.
             let mut m = model.lock().unwrap();
+            if m.stream.as_ref().is_none_or(|st| st.child.id() == pid) {
+                watching.store(false, Relaxed);
+            }
             if m.stream.as_ref().is_some_and(|st| st.child.id() == pid) {
                 if let Some(mut st) = m.stream.take() {
                     std::thread::spawn(move || {
@@ -556,12 +907,13 @@ fn connect(model: &Shared, proxy: &EventLoopProxy<UserEvent>, address: &str, lab
                     m.last_ended = Some(reason);
                 }
             }
+            m.note_streaming();
             drop(m);
             let _ = proxy.send_event(UserEvent::Push);
         });
     }
     let stdin = child.stdin.take();
-    m.stream = Some(StreamProc { label: shown, child, stdin, status: "Connecting…".into(), connected: false, asking_code: None });
+    m.stream = Some(StreamProc { label: shown, address: address.to_string(), transfers: Vec::new(), child, stdin, status: "Connecting…".into(), connected: false, asking_code: None });
     m.settings.last_address = Some(address.to_string());
     m.settings.save();
 }

@@ -26,9 +26,9 @@ enum MenuBarIcon {
         return image
     }()
 
-    /// Updating: the screen fills up from the left like a progress bar, with a gap inside the outline
+    /// Updating, or sending files: the screen fills up from the left like a progress bar, with a gap inside the outline
     /// so it never looks like the resting mark (solid right up to the edge, with eyes).
-    static func progress(_ value: Double) -> NSImage {
+    static func progress(_ value: Double, of what: String = "updating") -> NSImage {
         let p = min(max(value, 0), 1)
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             let outline = NSBezierPath(roundedRect: screen, xRadius: 3, yRadius: 3)
@@ -42,7 +42,7 @@ enum MenuBarIcon {
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "bb1 updating, \(Int(p * 100))%"
+        image.accessibilityDescription = "bb1 \(what), \(Int(p * 100))%"
         return image
     }
 

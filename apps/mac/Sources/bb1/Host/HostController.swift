@@ -239,12 +239,14 @@ final class HostController {
     var onPairingCode: ((String, String) -> Void)?
     var onPairingFinished: ((Bool) -> Void)?
     private var pairing: (channel: ControlChannel, code: String, deviceName: String)?
-    private var ownTailscaleLogin: (login: String?, atUs: UInt64) = (nil, 0)
     /// `BB1_HOST_NAME` (tests only) lets a second test host on this Mac show up under another name.
     let hostName = ProcessInfo.processInfo.environment["BB1_HOST_NAME"] ?? Host.current().localizedName ?? "Mac"
     let queue = DispatchQueue(label: "bb1.host", qos: .userInteractive)
     let pipeline: StreamPipeline
     private let injector = InputInjector()
+
+    /// Takes the files that come in on this port, and gives viewers the ones meant for them. Set it before `start`.
+    var files: Files?
 
     private var tcpListener: NWListener?
     private var udpListener: NWListener?
@@ -535,6 +537,9 @@ final class HostController {
             self.handshaking.removeAll { $0 === channel }
             if channel.purpose == "update" {
                 self.startUpdateSession(channel)
+            } else if channel.purpose == "files" {
+                channelRef = nil // it's theirs now, `onClose` included
+                if let files = self.files { files.connected(channel) } else { channel.close(.closed("no files here")) }
             } else {
                 self.startSession(channel, keys: keys)
             }
@@ -564,6 +569,11 @@ final class HostController {
 
     private func authorize(_ request: ControlChannel.AuthRequest, channel: ControlChannel,
                            reply: @escaping (ControlChannel.AuthDecision) -> Void) {
+        if channel.purpose == "files" {
+            guard let files else { reply(.reject("\(hostName) doesn't take files")); return }
+            files.authorize(request, reply)
+            return
+        }
         let settings = AppSettings.load()
         switch request.mode {
         case "device":
@@ -574,23 +584,8 @@ final class HostController {
             }
         case "tailscale":
             guard settings.allowTailscale else { reply(.reject("Tailscale sign-in is turned off on the host")); return }
-            guard let address = request.remoteAddress, Tailscale.isTailscaleIP(address) else {
-                reply(.reject("Tailscale sign-in only works over a Tailscale address"))
-                return
-            }
-            DispatchQueue.global().async { [weak self] in
-                guard let self else { return }
-                let who = Tailscale.whoisLogin(address)
-                let me = self.tailscaleLogin()
-                if let who, let me, who == me {
-                    Log.info("host: Tailscale says \(request.deviceName) belongs to \(who): letting it in")
-                    reply(.tailscaleVerified)
-                } else if let who, let me {
-                    reply(.reject("\(who) isn't this Mac's Tailscale account (\(me))"))
-                } else {
-                    Log.info("host: Tailscale didn't say \(who == nil ? "whose device \(address) is" : "which account this Mac is on")")
-                    reply(.reject("this Mac couldn't check with Tailscale whose device that is"))
-                }
+            DispatchQueue.global().async {
+                if let no = Tailscale.whyNot(request.deviceName, at: request.remoteAddress) { reply(.reject(no)) } else { reply(.tailscaleVerified) }
             }
         case "code":
             guard settings.allowPairing else { reply(.reject("pairing new Macs is turned off on the host")); return }
@@ -609,15 +604,6 @@ final class HostController {
         default:
             reply(.reject("unknown sign-in method \(request.mode)"))
         }
-    }
-
-    /// This Mac's own Tailscale account, cached for 5 minutes. Blocks; call off the main thread.
-    private func tailscaleLogin() -> String? {
-        let now = Clock.nowUs()
-        if let login = ownTailscaleLogin.login, now - ownTailscaleLogin.atUs < 300_000_000 { return login }
-        let login = Tailscale.status()?.selfLogin
-        queue.async { self.ownTailscaleLogin = (login, now) }
-        return login
     }
 
     private func finishPairing(_ paired: Bool) {
@@ -857,6 +843,18 @@ final class HostController {
             pipeline.setBitrateScale(sessions.map(\.rate).min() ?? 1)
         }
         notifyChange()
+    }
+
+    /// The viewers that can be sent files. Any thread.
+    func fileViewers() -> [(id: String, name: String)] {
+        live.get.filter { $0.control.peerFeatures.contains("files") && !$0.control.peerId.isEmpty }.map { ($0.control.peerId, $0.name) }
+    }
+
+    /// Tell a viewer there are files for it; it opens a connection for them. False: it's gone. Any thread.
+    func offerFiles(_ offer: FileOffer, to id: String) -> Bool {
+        guard let s = live.get.last(where: { $0.control.peerId == id }) else { return false }
+        s.control.send(.fileWaiting(offer))
+        return true
     }
 
     func disconnectClient() {

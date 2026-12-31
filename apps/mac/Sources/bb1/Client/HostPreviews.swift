@@ -84,6 +84,7 @@ final class HostPreviews {
         channel.onAuthenticated = { [weak self, weak session] _ in
             guard let self, let session else { return }
             HostUpdates.shared.note(build: session.channel.peerBuild, for: name)
+            FileDesk.shared.note(session.channel.peerId, takesFiles: session.channel.peerFeatures.contains("files"))
             guard session.channel.peerBuild >= HostPreviews.minimumHostBuild else { self.close(name); return }
             self.request(session, name)
             session.timer = Timer.scheduledTimer(withTimeInterval: HostPreviews.interval, repeats: true) { [weak self, weak session] _ in

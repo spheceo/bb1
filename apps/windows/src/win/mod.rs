@@ -8,6 +8,8 @@ mod clipboard;
 mod connect;
 mod cursor;
 mod decoder;
+mod drop;
+pub(crate) mod files;
 pub mod gamepad;
 pub mod selfupdate;
 pub(crate) mod gfx;

@@ -28,6 +28,8 @@ pub enum Auth {
     Tailscale,
     /// First-time pairing: the host shows a 6-digit code.
     Code,
+    /// Files only: the other computer is the one that connects here, and signs in with this.
+    Host(Vec<u8>),
 }
 
 impl Auth {
@@ -36,6 +38,7 @@ impl Auth {
             Auth::Device(_) => "device",
             Auth::Tailscale => "tailscale",
             Auth::Code => "code",
+            Auth::Host(_) => "host",
         }
     }
 }
@@ -96,7 +99,7 @@ impl Target {
     }
 }
 
-fn with_port(address: &str) -> String {
+pub(crate) fn with_port(address: &str) -> String {
     let a = address.trim();
     if a.starts_with('[') {
         if a.contains("]:") { a.to_string() } else { format!("{a}:{CONTROL_PORT}") }
@@ -165,6 +168,8 @@ pub trait Events: Send + Sync + 'static {
     fn displays(&self, _d: DisplaysMsg) {}
     /// The host's game wants a controller to rumble.
     fn rumble(&self, _r: RumbleMsg) {}
+    /// The host has files for this computer: get them from `address` (files.rs, `fetch`).
+    fn file_waiting(&self, _offer: FileOffer, _address: &str) {}
 }
 
 #[derive(Default)]
@@ -238,7 +243,7 @@ pub struct Client {
     shared: Arc<Shared>,
 }
 
-enum End {
+pub(crate) enum End {
     /// Not allowed in; retrying the same way won't help.
     Rejected(String),
     /// Connection lost: reconnect.
@@ -470,7 +475,7 @@ fn teardown(shared: &Shared) {
     shared.audio.clear();
 }
 
-fn connect_tcp(address: &str, wait: Duration) -> Result<TcpStream, String> {
+pub(crate) fn connect_tcp(address: &str, wait: Duration) -> Result<TcpStream, String> {
     let addrs: Vec<SocketAddr> = address.to_socket_addrs().map_err(|e| format!("can't find {address} ({e})"))?.collect();
     let mut last = format!("can't find {address}");
     // IPv4 first: that's what bb1 hosts listen on for sure.
@@ -497,6 +502,8 @@ pub struct SideChannel {
     incoming: Receiver<Result<Option<Msg>, String>>,
     /// The host's bb1 build (0 = too old to say).
     pub host_build: i64,
+    /// It can be sent files.
+    pub takes_files: bool,
 }
 
 impl SideChannel {
@@ -523,7 +530,7 @@ impl SideChannel {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(SideChannel { stream, sealer: StreamSealer::new(&keys.client_to_host), incoming, host_build: host.app_build.unwrap_or(0) })
+        Ok(SideChannel { stream, sealer: StreamSealer::new(&keys.client_to_host), incoming, host_build: host.app_build.unwrap_or(0), takes_files: takes_files(&host.features) })
     }
 
     pub fn send(&mut self, msg: &Msg) -> Result<(), String> {
@@ -581,7 +588,7 @@ fn handshake(shared: &Shared, stream: &mut TcpStream) -> Result<(SessionKeys, Ho
 
 /// Version 4 handshake (BB1Core/ControlChannel.swift). Returns the session keys and the host's hello.
 /// `purpose` "update" is a side connection (screen previews) that doesn't touch the stream.
-fn handshake_with(stream: &mut TcpStream, target: &Target, purpose: Option<&str>,
+pub(crate) fn handshake_with(stream: &mut TcpStream, target: &Target, purpose: Option<&str>,
                   ask_code: &dyn Fn(&str) -> Option<String>) -> Result<(SessionKeys, HostHello), End> {
     let device_id = store::device_id();
     let mode = target.auth.mode();
@@ -598,6 +605,7 @@ fn handshake_with(stream: &mut TcpStream, target: &Target, purpose: Option<&str>
         purpose: purpose.map(String::from),
         // "opus": this client takes its sound as Opus from a host that can send it (a PC; Macs send PCM).
         codecs: Some(vec!["h264".into(), "opus".into()]),
+        features: my_features(),
     };
     write_frame(stream, &Msg::ClientHello(v(hello)).encode()).map_err(|e| End::Closed(format!("send failed ({e})")))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
@@ -610,13 +618,17 @@ fn handshake_with(stream: &mut TcpStream, target: &Target, purpose: Option<&str>
     let Some(host_pub) = host.ecdh_pub.clone().filter(|_| host.version >= 4) else {
         return Err(End::Rejected("the Mac runs an older bb1; update it".into()));
     };
+    // An older one would take this for a new viewer, and end the stream it has: leave before signing in.
+    if purpose == Some("files") && !takes_files(&host.features) {
+        return Err(End::Rejected(format!("bb1 on {} is too old to get files. Update it there first", host.name)));
+    }
     let Some(shared_secret) = eph.shared(&host_pub) else {
         return Err(End::Rejected("bad key exchange".into()));
     };
     let host_id = host.host_id.clone().unwrap_or_default();
     let t = crypto::transcript(&client_nonce, &host.nonce, &eph.public, &host_pub, &device_id, &host_id, mode);
     let secret: Vec<u8> = match &target.auth {
-        Auth::Device(s) => s.clone(),
+        Auth::Device(s) | Auth::Host(s) => s.clone(),
         Auth::Tailscale => Vec::new(),
         Auth::Code => match ask_code(&target.label) {
             Some(code) if code.chars().any(|c| c.is_ascii_digit()) => {
@@ -893,6 +905,10 @@ impl Session {
                 shared.events.displays(d);
             }
             Msg::Rumble(r) => shared.events.rumble(r.v),
+            Msg::FileWaiting(o) => {
+                let address = shared.target.lock().unwrap().address.clone();
+                shared.events.file_waiting(o.v, &address);
+            }
             Msg::Paired(p) => {
                 let p = p.v;
                 let mut t = shared.target.lock().unwrap();

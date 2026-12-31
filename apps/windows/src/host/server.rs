@@ -2,6 +2,7 @@
 //! protocol host in core/host.rs. Runs inside the bb1 app; "Share this PC" in the notification-area
 //! icon's menu (win/tray.rs) starts and stops it.
 
+use crate::core::files::Files;
 use crate::core::host::{Encoded, Host, HostConfig, HostEvents, InputBackend, VideoBackend};
 use crate::core::proto::*;
 use crate::core::store;
@@ -196,7 +197,7 @@ pub struct Sharing {
 
 impl Sharing {
     /// Start sharing: checks for an NVIDIA encoder, opens the screen, listens for viewers.
-    pub fn start(events: Arc<dyn HostEvents>, settings: &store::Settings) -> Result<Sharing, String> {
+    pub fn start(events: Arc<dyn HostEvents>, settings: &store::Settings, files: Option<Files>) -> Result<Sharing, String> {
         let name = store::device_name();
         if !Encoder::is_available() {
             return Err("this PC needs an NVIDIA graphics card with an up-to-date driver to share its screen".into());
@@ -206,6 +207,7 @@ impl Sharing {
         let mut cfg = HostConfig::new(&name, &store::device_id());
         cfg.allow_tailscale = settings.allow_tailscale;
         cfg.allow_pairing = settings.allow_pairing;
+        cfg.files = files;
         let host = Host::start(cfg, Box::new(video), Box::new(WindowsInput(Injector::new())), events)?;
         unsafe {
             // 1 ms timer resolution: packet pacing sleeps for fractions of a frame.

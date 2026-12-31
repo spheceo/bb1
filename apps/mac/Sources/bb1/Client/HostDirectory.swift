@@ -82,7 +82,7 @@ final class HostDirectory {
             let lock = NSLock()
             for peer in candidates {
                 group.enter()
-                HostDirectory.probe(peer.ip) { ok in
+                HostDirectory.probe(peer.ip, BB1.controlPort) { ok in
                     if ok { lock.lock(); reachable.append((peer.name, peer.ip)); lock.unlock() }
                     group.leave()
                 }
@@ -90,6 +90,7 @@ final class HostDirectory {
             group.wait()
             DispatchQueue.main.async {
                 self.probing = false
+                FileDesk.shared.check(candidates.map(\.ip))
                 self.tailscaleLogin = me
                 self.tailscaleName = status?.selfDisplayName
                 self.tailscalePicture = status?.selfPictureURL
@@ -100,8 +101,8 @@ final class HostDirectory {
     }
 
     /// Is bb1 listening there? (TCP connect with a short timeout.)
-    private static func probe(_ ip: String, done: @escaping (Bool) -> Void) {
-        let conn = NWConnection(host: NWEndpoint.Host(ip), port: NWEndpoint.Port(rawValue: BB1.controlPort)!, using: .tcp)
+    private static func probe(_ ip: String, _ port: UInt16, done: @escaping (Bool) -> Void) {
+        let conn = NWConnection(host: NWEndpoint.Host(ip), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
         let finished = Locked(false)
         func finish(_ ok: Bool) {
             guard finished.with({ f -> Bool in defer { f = true }; return !f }) else { return }
@@ -117,6 +118,17 @@ final class HostDirectory {
         }
         conn.start(queue: .global())
         DispatchQueue.global().asyncAfter(deadline: .now() + 2) { finish(false) }
+    }
+
+    /// The same, waiting for it. Not on the main thread.
+    static func answers(_ ip: String, _ port: UInt16) -> Bool {
+        let done = DispatchSemaphore(value: 0), result = Locked(false)
+        probe(ip, port) { ok in
+            result.with { $0 = ok }
+            done.signal()
+        }
+        done.wait()
+        return result.get
     }
 
     func rebuild() {

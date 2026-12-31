@@ -26,6 +26,8 @@ public struct ClientHello: Codable {
     /// Codecs the client can decode ("hevc", "h264"). nil = both (every Mac client).
     /// The Windows client sends ["h264"]: Windows has no built-in HEVC decoder.
     public var codecs: [String]?
+    /// What else this bb1 can do: "files" (it can be sent files). Older ones leave it out.
+    public var features: [String]?
 }
 
 public struct HostHello: Codable {
@@ -38,6 +40,42 @@ public struct HostHello: Codable {
     public var ecdhPub: Data?
     /// The app's build number (added with self-update).
     public var appBuild: Int?
+    /// As in ClientHello.
+    public var features: [String]?
+}
+
+/// What's about to be sent: a file, a folder, or several.
+public struct FileOffer: Codable, Equatable {
+    /// The transfer's ID. The same one again carries on where it stopped.
+    public var id: String
+    /// "holiday.mov", or "3 files"
+    public var name: String
+    /// How many files, and their size together.
+    public var files: Int
+    public var bytes: UInt64
+    public init(id: String, name: String, files: Int, bytes: UInt64) {
+        self.id = id; self.name = name; self.files = files; self.bytes = bytes
+    }
+}
+
+/// One file or folder of a transfer. Its contents follow as binary frames (Files.swift).
+public struct FileItem: Codable, Equatable {
+    public var index: Int
+    /// Where it goes, with "/" between folders: "Holiday/day 1/beach.jpg"
+    public var path: String
+    /// "file", "folder" or "link"
+    public var kind: String
+    public var size: UInt64
+    /// Milliseconds since 1970.
+    public var modified: Int64?
+    public var executable: Bool?
+    /// A link: what it points at, relative to where it is.
+    public var target: String?
+    public init(index: Int, path: String, kind: String, size: UInt64 = 0, modified: Int64? = nil,
+                executable: Bool? = nil, target: String? = nil) {
+        self.index = index; self.path = path; self.kind = kind; self.size = size
+        self.modified = modified; self.executable = executable; self.target = target
+    }
 }
 
 /// Host → client: a small picture of the host's main screen, for the dashboard.
@@ -314,4 +352,19 @@ public enum ControlMessage: Codable {
     case setMic(Bool)
     /// Host → client: after welcome, when that changes, and in answer to `setMic`.
     case mic(MicMsg)
+
+    // Files, on "files" connections (Files.swift)
+    case fileOffer(FileOffer)
+    /// Receiver: send from here (not 0, 0 when an interrupted transfer carries on).
+    case fileReady(index: Int, offset: UInt64)
+    case fileItem(FileItem)
+    case fileEnd
+    /// Receiver: everything's saved, or why not.
+    case fileResult(ok: Bool, message: String)
+    /// Either side: stop, and throw away what arrived.
+    case fileCancel(String)
+    /// Host → client, on the stream's connection: there's something for you, come and get it.
+    case fileWaiting(FileOffer)
+    /// The answer to that, on a new "files" connection.
+    case fileFetch(id: String)
 }

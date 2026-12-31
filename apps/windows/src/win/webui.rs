@@ -20,7 +20,7 @@ use crate::core::store::{self, KnownHost};
 use crate::core::updater::{Pill, Updater};
 use crate::logi;
 use crate::win::app::{self, UiEvent};
-use crate::win::{connect, panels, tray};
+use crate::win::{connect, files, panels, tray};
 use crossbeam_channel::Sender;
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -87,7 +87,7 @@ impl HasWindowHandle for Parent {
 }
 
 /// Creates the main window with the web UI. None: no page built in, or WebView2 isn't available.
-pub fn create() -> Option<HWND> {
+pub fn create(visible: bool) -> Option<HWND> {
     if PAGE.is_empty() || std::env::var_os("BB1_NATIVE_WINDOW").is_some() {
         return None;
     }
@@ -128,6 +128,7 @@ pub fn create() -> Option<HWND> {
         let _ = SetWindowPos(hwnd, None, work.left + (ww - w) / 2, work.top + (wh - h) / 2, w, h, SWP_NOZORDER | SWP_FRAMECHANGED);
 
         let directory = Directory::start(|| app::post(UiEvent::HostsChanged));
+        files::use_directory(&directory);
         let updater = Updater::start(|| app::post(UiEvent::HostsChanged));
         let data = store::log_dir().parent().map(|p| p.join("WebView2")).unwrap_or_else(|| std::env::temp_dir().join("bb1-WebView2"));
         let mut context = wry::WebContext::new(Some(data));
@@ -151,6 +152,10 @@ pub fn create() -> Option<HWND> {
                     Ok(cmd) => command(&cmd),
                     Err(e) => logi!("ui: bad message from the page: {e}"),
                 }
+            })
+            .with_drag_drop_handler(|e| {
+                dragged(e);
+                true
             })
             .with_url(std::env::var("BB1_UI_URL").unwrap_or_else(|_| "http://bb1.localhost/".into()))
             .build(&Parent(hwnd));
@@ -178,10 +183,46 @@ pub fn create() -> Option<HWND> {
             })
         });
         SetTimer(Some(hwnd), TIMER_TICK, 1000, None);
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        if visible {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
         logi!("ui: the window is the web UI (WebView2)");
         Some(hwnd)
     }
+}
+
+/// Files over the window, or let go there: the page shows where they'd go (apps/ui/src/types.ts, DropEvent).
+fn dragged(e: wry::DragDropEvent) {
+    use wry::DragDropEvent::*;
+    thread_local! {
+        static COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let Some(hwnd) = with(|w| w.hwnd) else { return };
+    // The page counts in its own pixels.
+    let s = crate::win::util::dpi(hwnd) as f64 / 96.0;
+    let mut dropped = false;
+    let event = match e {
+        Enter { paths, position: (x, y) } => {
+            COUNT.set(paths.len());
+            json!({ "kind": "over", "x": x as f64 / s, "y": y as f64 / s, "count": paths.len() })
+        }
+        Over { position: (x, y) } => json!({ "kind": "over", "x": x as f64 / s, "y": y as f64 / s, "count": COUNT.get() }),
+        Drop { paths, position: (x, y) } => {
+            // Kept here first: the page answers with who it's for, or asks.
+            files::hold(paths);
+            dropped = true;
+            json!({ "kind": "drop", "x": x as f64 / s, "y": y as f64 / s })
+        }
+        _ => json!({ "kind": "leave" }),
+    };
+    run_later(move || {
+        if dropped {
+            push();
+        }
+        with(|w| {
+            let _ = w.webview.evaluate_script(&format!("window.bb1Drop && window.bb1Drop({event})"));
+        });
+    });
 }
 
 fn percent_decode(s: &str) -> String {
@@ -347,12 +388,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        WM_COPYDATA => files::copied(lparam),
         WM_CLOSE => {
             // Closed while connecting: never mind, then.
             if app::client().is_some() && !crate::win::stream::shown() {
                 app::disconnect();
             }
-            // bb1 keeps running by the clock (sharing, updates); Quit is in the icon's menu.
+            if !app::settings().keep_running {
+                app::quit();
+                return LRESULT(0);
+            }
+            // bb1 keeps running by the clock (sharing, files, updates); Quit is in the icon's menu.
             unsafe {
                 let _ = ShowWindow(hwnd, SW_HIDE);
             }
@@ -495,7 +541,10 @@ fn state() -> Option<Value> {
             "allowPairing": settings.allow_pairing,
             "sharing": settings.sharing,
             "nightly": settings.nightly,
+            "receiveFiles": settings.receive_files,
         },
+        "files": files::state(),
+        "app": { "openAtLogin": files::opens_at_login(), "keepRunning": settings.keep_running },
         "logDir": store::log_dir().display().to_string(),
         "update": pill,
         "updateStatus": { "text": update_status, "canCheck": can_check },
@@ -513,8 +562,9 @@ fn command(c: &Value) {
     let id = || c.get("id").and_then(Value::as_u64).unwrap_or(0) as u32;
     match c.get("cmd").and_then(Value::as_str).unwrap_or_default() {
         "ready" => {
-            if let Some(d) = with(|w| w.directory.clone()) {
-                d.set_active(true);
+            // (Not while it's in the background: nobody's looking.)
+            if let Some((d, hwnd)) = with(|w| (w.directory.clone(), w.hwnd)) {
+                d.set_active(unsafe { IsWindowVisible(hwnd) }.as_bool());
             }
         }
         "look" => {
@@ -590,15 +640,26 @@ fn command(c: &Value) {
                 flag("allowTailscale", &mut st.allow_tailscale);
                 flag("allowPairing", &mut st.allow_pairing);
                 flag("nightly", &mut st.nightly);
+                flag("receiveFiles", &mut st.receive_files);
                 if let Some(l) = new.get("modifierLayout").and_then(Value::as_str) {
                     st.modifier_layout = l.to_string();
                 }
             });
             tray::settings_changed();
+            files::settings_changed();
             if new.get("nightly").is_some()
                 && let Some(u) = with(|w| w.updater.clone())
             {
                 u.check_soon();
+            }
+        }
+        "setApp" => {
+            let flag = |k: &str| c.get("app").and_then(|a| a.get(k)).and_then(Value::as_bool);
+            if let Some(on) = flag("openAtLogin") {
+                files::open_at_login(on);
+            }
+            if let Some(on) = flag("keepRunning") {
+                app::update_settings(|st| st.keep_running = on);
             }
         }
         "setMuted" => {
@@ -638,7 +699,11 @@ fn command(c: &Value) {
                 u.check_soon();
             }
         }
-        other => logi!("ui: unknown command {other}"),
+        other => {
+            if !files::command(c) {
+                logi!("ui: unknown command {other}");
+            }
+        }
     }
     post_push();
 }

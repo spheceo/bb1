@@ -33,9 +33,12 @@ struct AppSettings: Codable {
     var nightly = false
     /// Host: bundle ids of apps whose sound isn't shared (see SoundApps). Their windows still are.
     var mutedApps = SoundApps.mutedByDefault
+    /// Take files from the other computers, and where they're saved (nil: Downloads/bb1).
+    var receiveFiles = true
+    var filesFolder: String?
 
     enum CodingKeys: String, CodingKey {
-        case mode, dockIcon, keepRunning, allowTailscale, allowPairing, hosting, mutedApps
+        case mode, dockIcon, keepRunning, allowTailscale, allowPairing, hosting, mutedApps, receiveFiles, filesFolder
         case nightly = "testBuilds" // its name before nightlies, kept so the choice carries over
     }
 
@@ -53,6 +56,8 @@ struct AppSettings: Codable {
         hosting = try c.decodeIfPresent(Bool.self, forKey: .hosting)
         nightly = try c.decodeIfPresent(Bool.self, forKey: .nightly) ?? false
         mutedApps = (try? c.decodeIfPresent([String].self, forKey: .mutedApps)) ?? SoundApps.mutedByDefault
+        receiveFiles = try c.decodeIfPresent(Bool.self, forKey: .receiveFiles) ?? true
+        filesFolder = try c.decodeIfPresent(String.self, forKey: .filesFolder)
     }
 
     private static var url: URL { BB1.supportDirectory().appendingPathComponent("settings.json") }
@@ -73,7 +78,7 @@ struct AppSettings: Codable {
 
 /// One app. It can share this Mac (host) and connect to other Macs (client) at the same time,
 /// like Parsec. The menu bar icon is always there; the Dock icon follows the setting.
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, DashboardDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate, DashboardDelegate {
     private(set) var settings = AppSettings.load()
     private let forcedMode: AppMode?
     private let hostOptions: HostOptions
@@ -118,6 +123,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
                 if let menu = self.openStatusMenu { self.menuNeedsUpdate(menu) }
             }
         }
+        NotificationCenter.default.addObserver(forName: FileDesk.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.updateIcon()
+        }
+        // Files dropped on the menu bar icon (its window passes drags on to its delegate).
+        statusItem.button?.window?.registerForDraggedTypes(DroppedFiles.types)
+        statusItem.button?.window?.delegate = self
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self?.updateDock() }
@@ -125,9 +136,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
         }
 
         dashboard = Dashboard(delegate: self)
+        let desk = FileDesk.shared
+        desk.directory = dashboard.directory
+        desk.host = { [weak self] in self?.hostRole?.host }
+        desk.askWho = { [weak self] in self?.askWho() }
+        desk.start()
+        // "Send with bb1" on files in Finder (Info.plist, NSServices).
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
         let role = ClientRole(options: clientOptions)
-        role.onChange = { [weak self] in self?.updateIcon(); self?.dashboard.refresh() }
-        role.keepRunning = { [weak self] in self?.settings.keepRunning ?? true }
+        role.onChange = { [weak self] in self?.updateIcon(); self?.dashboard.refresh(); self?.noteStreams() }
+        // (Not while files are on their way.)
+        role.keepRunning = { [weak self] in self?.settings.keepRunning != false || !FileDesk.shared.underWay.isEmpty }
         role.showDashboard = { [weak self] message in self?.dashboard.show(.computers, message: message) }
         role.hideDashboard = { [weak self] in self?.dashboard.hide() }
         role.dashboardShowsConnecting = { [weak self] in self?.dashboard.showsConnecting ?? false }
@@ -152,6 +172,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
         updateDock()
     }
 
+    func applicationWillTerminate(_ notification: Notification) { FileDesk.shared.files.stop() }
+
+    /// Files take only what the line has to spare while a stream is running, here or from here.
+    private func noteStreams() {
+        FileDesk.shared.files.streaming = clientRole?.isActive == true || hostRole?.hasClient == true
+    }
+
+    // MARK: Files from Finder and the menu bar
+
+    @objc func sendWithBB1(_ pasteboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        guard !urls.isEmpty else {
+            error.pointee = "bb1 can only send files and folders." as NSString
+            return
+        }
+        FileDesk.shared.hold(urls.map(\.path))
+    }
+
+    @objc func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { DroppedFiles.count(sender) > 0 ? .copy : [] }
+
+    @objc func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        DroppedFiles.take(sender) { FileDesk.shared.hold($0) }
+    }
+
+    /// The main window asks who the held files are for; without its page, a menu does.
+    private func askWho() {
+        if dashboard.asksWho { dashboard.show(.computers); return }
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Send to", action: nil, keyEquivalent: "")
+        for r in FileDesk.shared.recipients() {
+            let item = NSMenuItem(title: r.name, action: #selector(sendHeld(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = r.id
+            menu.addItem(item)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async {
+            if !menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil) { FileDesk.shared.forgetHeld() }
+        }
+    }
+
+    @objc private func sendHeld(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String { FileDesk.shared.sendHeld(to: id) }
+    }
+
+    @objc private func sendFiles(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String { FileDesk.shared.pick(to: id) }
+    }
+
+    @objc private func openReceived() { FileDesk.shared.openFolder() }
+
+    @objc private func cancelTransfer(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String { FileDesk.shared.files.cancel(id) }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -167,6 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
         fresh.save()
         settings = fresh
         hostRole?.host.setMutedApps(fresh.mutedApps) // does nothing unless the list changed
+        FileDesk.shared.settingsChanged(fresh) // nor does this
     }
 
     func connect(_ target: ClientTarget) { clientRole.connect(target) }
@@ -204,6 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
             hostRole = nil
             Log.setup("client")
         }
+        noteStreams()
         updateIcon()
         dashboard.refresh()
     }
@@ -214,10 +291,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
             guard let self else { return }
             self.updateIcon()
             self.dashboard.refresh()
+            self.noteStreams()
             // A viewer joining or leaving shows up in the menu if it's open.
             if let menu = self.openStatusMenu { self.menuNeedsUpdate(menu) }
         }
         role.showDashboard = { [weak self] in self?.dashboard.show(.settings) }
+        role.host.files = FileDesk.shared.files
         hostRole = role
         role.start()
     }
@@ -239,6 +318,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
             button.image = MenuBarIcon.progress(progress)
             button.appearsDisabled = false
             button.toolTip = "Updating · \(Int(progress * 100))%"
+        } else if let progress = FileDesk.shared.progress {
+            button.image = MenuBarIcon.progress(progress, of: "sending files")
+            button.appearsDisabled = false
+            button.toolTip = FileDesk.shared.underWay.map { "\($0.name): \($0.status)" }.joined(separator: "\n")
         } else if hostRole?.hasProblem == true {
             button.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "bb1 needs attention")
             button.appearsDisabled = false
@@ -318,6 +401,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Dashbo
         hostRole?.addItems(to: menu)
         clientRole.addItems(to: menu)
         if menu.numberOfItems > before { menu.addItem(.separator()) }
+
+        // Files: to anyone who's there, connected or not.
+        for t in FileDesk.shared.underWay.prefix(5) {
+            let item = action("\(t.name) · \(Int(t.fraction * 100))%", t.incoming ? "arrow.down.circle" : "arrow.up.circle", nil)
+            let sub = NSMenu()
+            for line in [t.status, t.total > 0 ? t.progress : ""] where !line.isEmpty {
+                sub.addItem(withTitle: line, action: nil, keyEquivalent: "")
+            }
+            sub.addItem(.separator())
+            let stop = NSMenuItem(title: "Cancel", action: #selector(cancelTransfer(_:)), keyEquivalent: "")
+            stop.target = self
+            stop.representedObject = t.id
+            sub.addItem(stop)
+            item.submenu = sub
+        }
+        let to = NSMenu()
+        let there = FileDesk.shared.recipients()
+        for r in there {
+            let item = NSMenuItem(title: r.name, action: #selector(sendFiles(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = r.id
+            to.addItem(item)
+        }
+        if there.isEmpty { to.addItem(withTitle: "Open bb1 on your other computer first", action: nil, keyEquivalent: "") }
+        action("Send Files", "paperplane", nil).submenu = to
+        action("Received Files", "folder", #selector(openReceived))
+        menu.addItem(.separator())
 
         action("Share This Mac", "dot.radiowaves.left.and.right", #selector(toggleSharing)).state = isHosting ? .on : .off
         action("Settings…", "gearshape", #selector(openSettings), key: ",")

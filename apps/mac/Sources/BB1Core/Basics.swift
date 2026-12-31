@@ -36,6 +36,11 @@ public enum BB1 {
     public static let controlPort: UInt16 = 47800
     public static let videoPort: UInt16 = 47801
     public static let bonjourType = "_bb1._tcp"
+    /// Files from the other computers, whether or not this one is shared (Files.swift).
+    public static let filesPort: UInt16 = 47803
+    public static let filesBonjourType = "_bb1-files._tcp"
+    /// What this bb1 can do beyond the protocol version (`ClientHello.features`).
+    public static let features = ["files"]
     /// Largest UDP datagram we send. Fits Tailscale's 1280 MTU with room for IP/UDP headers.
     public static let maxDatagram = 1200
 

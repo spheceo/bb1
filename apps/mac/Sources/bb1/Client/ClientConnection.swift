@@ -85,6 +85,11 @@ final class ClientConnection {
     var onPaired: ((KnownHost) -> Void)?
     /// Main thread: the host's cursor changed shape.
     var onCursor: ((CursorMsg) -> Void)?
+    /// Main thread: there are files for this Mac there, and how to get them.
+    var onFileWaiting: ((FileOffer, FileRoute) -> Void)?
+    /// The host, once it has answered (`id` is empty for a very old one). Any thread.
+    let peer = Locked((id: "", name: ""))
+    let label: String
     let path = Locked("")
     let queue = DispatchQueue(label: "bb1.client", qos: .userInteractive)
     let decoder = VideoDecoder()
@@ -177,6 +182,7 @@ final class ClientConnection {
 
     init(target: ClientTarget) {
         self.target = target
+        label = target.label
         routes = [(target.endpoint, target.tailscaleIP)] + (target.fallback.map { [$0] } ?? [])
         decoder.onError = { [weak self] reason in
             guard let self else { return }
@@ -237,6 +243,22 @@ final class ClientConnection {
         }
     }
 
+    /// How to reach the host for files, the way the stream goes first: where it's shared, and the port for files.
+    /// Not on `queue`.
+    func fileRoutes() -> [FileRoute] {
+        queue.sync {
+            if case .code = target.auth { return [] } // not paired yet
+            var pairedOnly = false
+            if case .device = target.auth { pairedOnly = true }
+            let others = pairedOnly ? routes.map(\.endpoint).filter { "\($0)" != "\(target.endpoint)" } : []
+            return ([target.endpoint] + others).flatMap { e -> [FileRoute] in
+                var out = [FileRoute(endpoint: e, auth: target.auth)]
+                if case .hostPort(let host, _) = e { out.append(FileRoute(endpoint: FileRoute.address("\(host)", BB1.filesPort), auth: target.auth)) }
+                return out
+            }
+        }
+    }
+
     func reconnectNow() {
         queue.async { self.scheduleReconnect("reconnect requested", delay: 0) }
     }
@@ -280,6 +302,7 @@ final class ClientConnection {
             guard let self, g == self.gen else { return }
             self.keys = keys
             self.micSeq = 0
+            if let c = self.control { self.peer.with { $0 = (c.peerId, c.peerName) } }
             self.lastPongUs = Clock.nowUs()
             // A first round-trip guess before any pong (the handshake took about two): far away, the very
             // first keyframe wait and resend timing are already right.
@@ -475,6 +498,9 @@ final class ClientConnection {
             DispatchQueue.main.async { self.onCursor?(c) }
         case .mic(let m):
             handleMic(m)
+        case .fileWaiting(let offer):
+            let route = FileRoute(endpoint: target.endpoint, auth: target.auth)
+            DispatchQueue.main.async { self.onFileWaiting?(offer, route) }
         case .rumble(let r):
             DispatchQueue.main.async { self.gamepads.rumble(r) }
         case .displays(let d):

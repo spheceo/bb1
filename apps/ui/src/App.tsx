@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpCircle, ArrowDown, Gamepad2, Keyboard, Link2Off, MoreHorizontal, MousePointer2, Pencil, Plus, Settings as Gear, X } from "lucide-react";
+import { ArrowUpCircle, ArrowDown, Gamepad2, Keyboard, Link2Off, MoreHorizontal, MousePointer2, Pencil, Plus, Send, Settings as Gear, X } from "lucide-react";
 import { onState, previewUrl, send } from "./bridge";
 import { Connecting, useAttempt } from "./Connecting";
 import { Dialog, Mark, Segmented, Toggle, useDismiss, usePresence } from "./controls";
+import { FilesButton, SendTo, useDrop } from "./Files";
 import { useWindowDrag, WindowFrame } from "./Frame";
 import { noun, SettingsPanel } from "./Settings";
 import type { Computer, Page, State, Viewer } from "./types";
@@ -20,6 +21,7 @@ export function App() {
   }, []);
   const attempt = useAttempt(state);
   useWindowDrag(state);
+  const drag = useDrop();
 
   const computers = state?.computers.filter((c) => c.name.toLowerCase() !== state.me.toLowerCase()) ?? [];
   // The one you're connecting to; else the one you picked; before that, the one you're connected to, or
@@ -93,6 +95,14 @@ export function App() {
       )}
       {settings && <SettingsPanel state={state} setSharing={setSharing} leaving={settings === "out"} onClose={() => setPage("computers")} />}
       {adding && <AddByAddress onClose={() => setAdding(false)} />}
+      {state.files && (
+        <SendTo
+          files={state.files}
+          drag={drag}
+          name={(n) => shortName(n, state)}
+          screen={(n) => <Shot c={state.computers.find((c) => c.name === n) ?? { name: n, online: true, quiet: true }} state={state} />}
+        />
+      )}
       {stopping && (
         <Dialog
           title={`Stop sharing this ${noun(state)}?`}
@@ -192,6 +202,7 @@ function Header(p: {
           </button>
           {p.sharingOpen && <SharingPopover state={state} setSharing={p.setSharing} onClose={() => p.setSharingOpen(false)} />}
         </div>
+        {state.files && <FilesButton files={state.files} name={(n) => shortName(n, state)} />}
         <button className="icon-button" title="Connect by address" onClick={p.onAdd}>
           <Plus size={19} />
         </button>
@@ -382,6 +393,7 @@ function status(c: Computer, state: State): string {
   const ms = c.latencyMs !== undefined ? `, ${Math.round(c.latencyMs)} ms` : "";
   if (c.updating !== undefined) return `Updating, ${Math.round(c.updating * 100)}%`;
   if (state.stream?.label === c.name) return state.stream.status.replace(` to ${c.name}`, ""); // its name is right above
+  if (!c.online && state.files?.to.some((t) => t.name === c.name)) return "Not shared right now, but it takes files";
   if (!c.online) return c.previewAgo ? `Offline, seen ${c.previewAgo}` : "Offline";
   return c.quiet ? `Ready${ms}` : `Ready, asks for a code${ms}`;
 }
@@ -392,6 +404,7 @@ function Current({ c, state }: { c: Computer; state: State }) {
   // Also when you connected by address, to one that isn't in the list.
   const stream = state.stream;
   const here = stream?.label === c.name;
+  const to = state.files?.to.find((f) => f.name.toLowerCase() === c.name.toLowerCase());
   const hasMenu = c.canForget || c.canRename || (c.routes?.length ?? 0) > 1 || c.canUpdate;
   return (
     <div className="current">
@@ -408,6 +421,11 @@ function Current({ c, state }: { c: Computer; state: State }) {
               {c.quiet ? "Connect" : "Pair"}
             </button>
           )
+        )}
+        {to && (
+          <button className="button quiet more" title="Send files" aria-label="Send files" onClick={() => send({ cmd: "pickFiles", to: to.id })}>
+            <Send size={16} />
+          </button>
         )}
         {hasMenu && (
           <div className="menu-anchor">

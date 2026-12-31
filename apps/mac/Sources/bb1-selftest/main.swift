@@ -1,6 +1,7 @@
 import BB1Core
 import CryptoKit
 import Foundation
+import Network
 
 // Quick checks for the protocol pieces that don't need a screen or a network.
 // Run with: swift run bb1-selftest
@@ -113,8 +114,148 @@ check("Chrome's helper counts as Chrome", SoundApps.isMuted("com.google.Chrome.h
 check("any Helium bundle id counts", SoundApps.isMuted("net.imput.helium.beta", muted: ["net.imput.helium"])
       && SoundApps.isMuted("net.imput.heliumhelper", muted: ["net.imput.helium"]))
 
+try checkFiles()
+
 print(failures == 0 ? "\nAll checks passed." : "\n\(failures) check(s) failed.")
 exit(failures == 0 ? 0 : 1)
+
+// MARK: - Files
+
+/// Passes connections on to `port`, and breaks each of the first `breaks` after `after` bytes.
+final class BadLine {
+    private let queue = DispatchQueue(label: "bad line")
+    private let listener: NWListener
+    private var made = 0
+    private var open: [NWConnection] = []
+    var connections: Int { queue.sync { made } }
+    var port: UInt16 { listener.port?.rawValue ?? 0 }
+
+    init(to port: UInt16, breaks: Int, after limit: Int) throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { [unowned self] a in
+            made += 1
+            let bad = made <= breaks
+            let b = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+            open += [a, b]
+            var left = limit
+            func pass(_ from: NWConnection, _ to: NWConnection) {
+                from.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, over, error in
+                    left -= data?.count ?? 0
+                    if (bad && left < 0) || error != nil { a.cancel(); b.cancel(); return }
+                    to.send(content: data, contentContext: over ? .finalMessage : .defaultMessage, isComplete: over, completion: .contentProcessed { _ in
+                        if !over { pass(from, to) }
+                    })
+                }
+            }
+            a.start(queue: queue)
+            b.start(queue: queue)
+            pass(a, b)
+            pass(b, a)
+        }
+        listener.start(queue: queue)
+        ready.wait()
+    }
+}
+
+/// Sends files between two copies of the engine on this Mac, over real connections (apps/windows/tests/files.rs
+/// does the same on the other side).
+func checkFiles() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("bb1-selftest-\(getpid())").path
+    let port: UInt16 = 47913
+    // Its own pairings, not this Mac's.
+    setenv("BB1_SUPPORT_DIR", root + "/support", 1)
+    setenv("BB1_FILES_PORT", "\(port)", 1)
+    defer { try? fm.removeItem(atPath: root) }
+    let secret = Data(repeating: 7, count: 32)
+    PairedDevice.store.save([PairedDevice(id: DeviceIdentity.id, name: "Me", secret: secret, pairedAt: Date(), lastSeen: nil, via: "code")])
+
+    let saved = root + "/saved", source = root + "/source"
+    try fm.createDirectory(atPath: source + "/Trip/more/nothing in here", withIntermediateDirectories: true)
+    var x: UInt64 = 1
+    func file(_ name: String, _ size: Int) throws -> String {
+        var d = Data(count: size)
+        d.withUnsafeMutableBytes { raw in
+            for i in stride(from: 0, to: raw.count, by: 1) {
+                x = x &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                raw[i] = UInt8(truncatingIfNeeded: x >> 33)
+            }
+        }
+        try d.write(to: URL(fileURLWithPath: source + "/" + name))
+        return source + "/" + name
+    }
+    func config(_ name: String, _ folder: String) -> Files.Config {
+        Files.Config(name: name, deviceId: DeviceIdentity.id, folder: folder, receive: true, allowTailscale: false)
+    }
+    let there = Files(config("Kenobi", saved)), here = Files(config("Me", root + "/mine"))
+    there.listen()
+    Thread.sleep(forTimeInterval: 0.5)
+    func to(_ port: UInt16, _ secret: Data) -> FileRecipient {
+        FileRecipient(id: DeviceIdentity.id, name: "Kenobi", routes: { [FileRoute(endpoint: FileRoute.address("127.0.0.1", port), auth: .device(secret: secret))] })
+    }
+    func wait(_ f: Files, _ id: String) -> Transfer? {
+        let start = Date()
+        while Date().timeIntervalSince(start) < 60 {
+            if let t = f.transfers.first(where: { $0.id == id }), t.over { return t }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return f.transfers.first { $0.id == id }
+    }
+    func same(_ a: String, _ b: String) -> Bool { fm.contents(atPath: a) != nil && fm.contents(atPath: a) == fm.contents(atPath: b) }
+    /// The hidden folder goes away once nothing's coming in any more.
+    func clean() -> Bool {
+        for _ in 0..<100 where fm.fileExists(atPath: saved + "/.bb1-incoming") { Thread.sleep(forTimeInterval: 0.02) }
+        return !fm.fileExists(atPath: saved + "/.bb1-incoming")
+    }
+
+    let film = try file("film.mov", 20_000_000), empty = try file("empty.txt", 0)
+    _ = try file("Trip/one.jpg", 300_001)
+    _ = try file("Trip/more/two.jpg", 17)
+    try fm.createSymbolicLink(atPath: source + "/Trip/first.jpg", withDestinationPath: "one.jpg")
+    try fm.createSymbolicLink(atPath: source + "/Trip/outside", withDestinationPath: "../../support")
+    let mixed = wait(here, here.send([film, source + "/Trip", empty], to: to(port, secret)))
+    check("files: several at once arrive", mixed?.phase == .done && mixed?.name == "3 items" && mixed?.status == "Sent to Kenobi")
+    check("files: with the same contents", same(film, saved + "/film.mov") && same(source + "/Trip/more/two.jpg", saved + "/Trip/more/two.jpg")
+          && same(empty, saved + "/empty.txt") && fm.fileExists(atPath: saved + "/Trip/more/nothing in here"))
+    check("files: links stay inside", (try? fm.destinationOfSymbolicLink(atPath: saved + "/Trip/first.jpg")) == "one.jpg"
+          && (try? fm.destinationOfSymbolicLink(atPath: saved + "/Trip/outside")) == nil)
+    let when = { (p: String) in (try? fm.attributesOfItem(atPath: p))?[.modificationDate] as? Date ?? .distantPast }
+    check("files: keep their dates", abs(when(film).timeIntervalSince(when(saved + "/film.mov"))) < 0.01)
+    check("files: nothing left over", clean())
+
+    let line = try BadLine(to: port, breaks: 3, after: 5_000_000)
+    let broken = wait(here, here.send([film], to: to(line.port, secret)))
+    // Starting over each time would never get past 5 MB.
+    check("files: carry on when the line breaks", broken?.phase == .done && line.connections == 4)
+    check("files: don't replace one of the same name", same(film, saved + "/film (2).mov") && same(film, saved + "/film.mov"))
+
+    here.streaming = true
+    let slow = here.send([film], to: to(port, secret))
+    while here.transfers.first(where: { $0.id == slow })?.done == 0 { Thread.sleep(forTimeInterval: 0.002) }
+    here.cancel(slow)
+    here.streaming = false
+    check("files: cancelling one leaves nothing", wait(here, slow)?.phase == .cancelled && clean() && !fm.fileExists(atPath: saved + "/film (3).mov"))
+
+    let wrong = wait(here, here.send([empty], to: to(port, Data(repeating: 1, count: 32))))
+    check("files: a wrong secret doesn't get in", { if case .failed? = wrong?.phase { return true }; return false }())
+    let nobody = wait(here, here.send([empty], to: to(1, secret)))
+    check("files: nobody there", nobody?.status == "Couldn't reach Kenobi. Is bb1 open there?")
+
+    // The computer that's being watched asks the one watching to come and get it.
+    let invited = there.send([film], to: FileRecipient(id: DeviceIdentity.id, name: "Viewer", routes: { [] }, invite: { offer in
+        here.fetch(offer, from: FileRoute(endpoint: FileRoute.address("127.0.0.1", port), auth: .device(secret: secret)), name: "Kenobi")
+        return true
+    }))
+    check("files: fetched by the one watching", wait(there, invited)?.phase == .done && wait(here, invited)?.phase == .done
+          && same(film, root + "/mine/film.mov"))
+    there.configure({ var c = there.config; c.receive = false; return c }())
+    let refused = wait(here, here.send([empty], to: to(port, secret)))
+    check("files: turned off means off", refused?.status.contains("isn't taking files") == true)
+    here.stop()
+    there.stop()
+}
 
 // MARK: - Test vectors for other clients
 
@@ -184,6 +325,16 @@ func writeVectors(to url: URL) throws {
                             name: "DualSense Wireless Controller")),
         .gamepad(GamepadMsg(pad: 1, connected: false, buttons: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0, name: nil)),
         .rumble(RumbleMsg(pad: 0, large: 200, small: 30)),
+        .fileOffer(FileOffer(id: "0a1b2c", name: "Holiday", files: 1, bytes: 5_000_000_000)),
+        .fileReady(index: 1, offset: 4_294_967_296),
+        .fileItem(FileItem(index: 0, path: "Holiday", kind: "folder", modified: 1_766_000_000_123)),
+        .fileItem(FileItem(index: 1, path: "Holiday/beach.mov", kind: "file", size: 5_000_000_000, modified: 1_766_000_000_123, executable: true)),
+        .fileItem(FileItem(index: 2, path: "Holiday/best.mov", kind: "link", target: "beach.mov")),
+        .fileEnd,
+        .fileResult(ok: false, message: "the disk is full"),
+        .fileCancel("cancelled"),
+        .fileWaiting(FileOffer(id: "0a1b2c", name: "a.txt", files: 1, bytes: 3)),
+        .fileFetch(id: "0a1b2c"),
     ]
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]

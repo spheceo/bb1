@@ -84,9 +84,12 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
         webView.allowsMagnification = false
         // A file dropped on the window would replace the page with it.
         webView.unregisterDraggedTypes()
+        // bb1 takes it instead (the page isn't told where files are), and tells the page where the pointer is.
+        webView.registerForDraggedTypes(DroppedFiles.types)
+        webView.onDrag = { [weak self] in self?.drag($0, at: $1, count: $2) }
         // Safari's Web Inspector, for copies built from source.
         if BB1.build == 0 { webView.isInspectable = true }
-        for name in [Updater.changed, HostUpdates.changed, HostPreviews.changed, MicDriver.changed] {
+        for name in [Updater.changed, HostUpdates.changed, HostPreviews.changed, MicDriver.changed, FileDesk.changed] {
             NotificationCenter.default.addObserver(self, selector: #selector(somethingChanged), name: name, object: nil)
         }
     }
@@ -228,6 +231,14 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
         return HostPreviews.shared.jpeg(for: e.name)
     }
 
+    /// Files over the window: `window.bb1Drop` (apps/ui/src/types.ts, DropEvent).
+    private func drag(_ kind: String, at p: CGPoint?, count: Int) {
+        var e = "kind:'\(kind)'"
+        if let p { e += ",x:\(Int(p.x)),y:\(Int(p.y)),count:\(count)" }
+        webView.evaluateJavaScript("window.bb1Drop && window.bb1Drop({\(e)})", completionHandler: nil)
+        if kind == "drop" { setNeedsPush() }
+    }
+
     // MARK: Commands (apps/ui/src/types.ts, Command)
 
     fileprivate func received(_ body: Any) {
@@ -287,6 +298,30 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
                 Updater.shared.check()
             }
             if let on = s["sharing"] as? Bool { setSharing(on) }
+            if let on = s["receiveFiles"] as? Bool { app.updateSettings { $0.receiveFiles = on } }
+        case "pickFiles":
+            FileDesk.shared.pick(to: str("to"))
+        case "sendFiles":
+            FileDesk.shared.sendHeld(to: str("to"))
+        case "forgetDropped":
+            FileDesk.shared.forgetHeld()
+        case "cancelTransfer":
+            FileDesk.shared.files.cancel(str("id"))
+        case "clearTransfer":
+            FileDesk.shared.files.clear(str("id"))
+        case "retryTransfer":
+            FileDesk.shared.files.retry(str("id"))
+        case "showTransfer":
+            FileDesk.shared.showTransfer(str("id"))
+        case "openFolder":
+            FileDesk.shared.openFolder()
+        case "chooseFolder":
+            FileDesk.shared.chooseFolder { [weak self] folder in
+                self?.dashboard?.delegate?.updateSettings { $0.filesFolder = folder == FileDesk.usualFolder ? nil : folder }
+                self?.setNeedsPush()
+            }
+        case "resetFolder":
+            app.updateSettings { $0.filesFolder = nil }
         case "openLogs":
             NSWorkspace.shared.open(WebDashboard.logDir)
         case "dismissEnded":
@@ -413,8 +448,9 @@ final class WebDashboard: NSObject, WKNavigationDelegate {
             "settings": [
                 "sound": true, "clipboard": true, "modifierLayout": "standard", // the Mac has no "Connecting" settings
                 "allowTailscale": s.allowTailscale, "allowPairing": s.allowPairing,
-                "sharing": app.isHosting, "nightly": s.nightly,
+                "sharing": app.isHosting, "nightly": s.nightly, "receiveFiles": s.receiveFiles,
             ] as [String: Any],
+            "files": FileDesk.shared.state(isDefault: s.filesFolder == nil),
             "logDir": WebDashboard.logDir.path,
             "updateStatus": updateStatus(s),
             "pairedCount": PairedDevice.store.load().count,
@@ -634,6 +670,47 @@ private final class MessageRelay: NSObject, WKScriptMessageHandler {
 
 /// The page is the app: no Reload / Back in its right-click menu.
 private final class DashboardWebView: WKWebView {
+    /// Files over the window: "over", "leave" or "drop", where in the page, and how many.
+    var onDrag: ((String, CGPoint?, Int) -> Void)?
+    private var dragged = 0
+
+    private func place(_ info: NSDraggingInfo) -> CGPoint {
+        let p = convert(info.draggingLocation, from: nil)
+        return isFlipped ? p : CGPoint(x: p.x, y: bounds.height - p.y)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        dragged = DroppedFiles.count(sender)
+        return draggingUpdated(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard dragged > 0 else { return [] }
+        onDrag?("over", place(sender), dragged)
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        dragged = 0
+        onDrag?("leave", nil, 0)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { dragged > 0 }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let p = place(sender), n = dragged
+        dragged = 0
+        let taken = DroppedFiles.take(sender) { [weak self] paths in
+            FileDesk.shared.dropped(paths)
+            self?.onDrag?(paths.isEmpty ? "leave" : "drop", p, n)
+        }
+        if !taken { onDrag?("leave", nil, 0) }
+        return taken
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {}
+    override func draggingEnded(_ sender: NSDraggingInfo) {}
+
     private var press: NSEvent?
 
     override func mouseDown(with event: NSEvent) {

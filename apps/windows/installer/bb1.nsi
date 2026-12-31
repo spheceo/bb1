@@ -178,11 +178,22 @@ Section "-${APP}" SecApp
   !insertmacro RegisterUpdateTask
 
   ; Let bb1 hear Macs on the home network (Bonjour answers) and their video, on any network type:
-  ; Windows often calls a home network "Public". bb1 itself doesn't accept connections.
+  ; Windows often calls a home network "Public". And let files in from your other computers.
   nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP}"'
   Pop $0
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${APP}.exe" enable=yes profile=any'
   Pop $0
+
+  ; "Send with bb1" when right-clicking files and folders (win/files.rs). Explorer starts one bb1 for
+  ; each selected item; they're put together again there.
+  WriteRegStr HKLM "Software\Classes\*\shell\${APP}" "" "Send with ${APP}"
+  WriteRegStr HKLM "Software\Classes\*\shell\${APP}" "Icon" "$INSTDIR\${APP}.exe,0"
+  WriteRegStr HKLM "Software\Classes\*\shell\${APP}" "MultiSelectModel" "Player"
+  WriteRegStr HKLM "Software\Classes\*\shell\${APP}\command" "" '"$INSTDIR\${APP}.exe" send "%1"'
+  WriteRegStr HKLM "Software\Classes\Directory\shell\${APP}" "" "Send with ${APP}"
+  WriteRegStr HKLM "Software\Classes\Directory\shell\${APP}" "Icon" "$INSTDIR\${APP}.exe,0"
+  WriteRegStr HKLM "Software\Classes\Directory\shell\${APP}" "MultiSelectModel" "Player"
+  WriteRegStr HKLM "Software\Classes\Directory\shell\${APP}\command" "" '"$INSTDIR\${APP}.exe" send "%1"'
 
   SetShellVarContext all
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${APP}.exe"
@@ -235,5 +246,8 @@ Section "Uninstall"
   Delete "$INSTDIR\Uninstall ${APP}.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "${UNINST_KEY}"
+  DeleteRegKey HKLM "Software\Classes\*\shell\${APP}"
+  DeleteRegKey HKLM "Software\Classes\Directory\shell\${APP}"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP}" ; open at login
   ; Pairings and settings (%APPDATA%\bb1) and logs stay, like on the Mac.
 SectionEnd

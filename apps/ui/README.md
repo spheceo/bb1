@@ -5,7 +5,7 @@ written once in React. The stream window itself stays native in each app (SDL3, 
 
 ```sh
 bun install
-bun run dev     # in a browser, with sample computers (src/mock.ts): ?demo=sharing, code, watching, many, empty, looking, found, lost; ?page=settings; ?platform=mac; ?frame=1
+bun run dev     # in a browser, with sample computers (src/mock.ts): ?demo=sharing, code, watching, many, empty, looking, found, lost, files, drop, sendto; ?page=settings; ?platform=mac; ?frame=1
 bun run build   # → dist/index.html, one self-contained page (scripts, styles, font) the apps embed
 ```
 

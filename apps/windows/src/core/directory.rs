@@ -10,6 +10,7 @@
 use crate::core::client::{Auth, SideChannel, Target};
 use crate::core::discovery::Browser;
 use crate::core::proto::*;
+use crate::core::recipients::Found;
 use crate::core::store::{self, KnownHost};
 use crate::core::{now_us, tailscale};
 use crate::logi;
@@ -72,6 +73,11 @@ struct State {
     next_version: u64,
     /// The computer whose picture fills the window, and how many pixels wide it's shown.
     looked: Option<(String, i64)>,
+    /// Tailscale address → who takes files there, and where (None: it doesn't, or didn't say).
+    /// Asked once, until it stops answering; one that doesn't is asked again after a minute (it may be updated by then).
+    file_peers: HashMap<String, (Option<Found>, Instant)>,
+    /// Computers that said whether they take files, by name (from their previews' connection).
+    takes_files: HashMap<String, bool>,
 }
 
 #[derive(Clone)]
@@ -81,6 +87,8 @@ pub struct Directory {
     browser: Arc<Mutex<Option<Browser>>>,
     /// Previews only while the list is on screen.
     active: Arc<AtomicBool>,
+    /// Held while asking who takes files.
+    asking: Arc<Mutex<()>>,
 }
 
 impl Directory {
@@ -91,6 +99,7 @@ impl Directory {
             changed: Arc::new(changed),
             browser: Arc::default(),
             active: Arc::new(AtomicBool::new(true)),
+            asking: Arc::default(),
         };
         let notify = d.changed.clone();
         let browser = Browser::start(move || notify());
@@ -132,6 +141,79 @@ impl Directory {
 
     pub fn latency_ms(&self, name: &str) -> Option<f64> {
         self.state.lock().unwrap().latency_ms.get(name).copied()
+    }
+
+    /// Computers where bb1 is open and takes files, shared or not.
+    pub fn file_peers(&self) -> Vec<Found> {
+        let mut out: Vec<Found> = self.browser.lock().unwrap().as_ref().map(|b| b.files()).unwrap_or_default();
+        let s = self.state.lock().unwrap();
+        let mut add = |f: Found| match out.iter_mut().find(|o| o.id == f.id) {
+            Some(o) => {
+                for a in f.addresses {
+                    if !o.addresses.contains(&a) {
+                        o.addresses.push(a);
+                    }
+                }
+            }
+            None => out.push(f),
+        };
+        for f in s.file_peers.values().filter_map(|p| p.0.as_ref()) {
+            add(f.clone());
+        }
+        // A shared computer takes them where it's shared, too: maybe its firewall only lets that through.
+        let known = KnownHost::load();
+        for e in s.entries.iter().filter(|e| e.online && s.takes_files.get(&e.name) == Some(&true)) {
+            if let (Some(k), Some(a)) = (known.iter().find(|k| k.name.eq_ignore_ascii_case(&e.name)), &e.address) {
+                add(Found { id: k.host_id.clone(), name: k.name.clone(), addresses: vec![crate::core::client::with_port(a)] });
+            }
+        }
+        let me = store::device_id();
+        out.retain(|f| !f.id.is_empty() && f.id != me);
+        out
+    }
+
+    /// Asks the computers on this Tailscale account whether they take files.
+    fn refresh_file_peers(&self, candidates: &[tailscale::Peer]) {
+        let handles: Vec<_> = candidates
+            .iter()
+            .map(|p| {
+                let (ip, me) = (p.ip.clone(), self.clone());
+                std::thread::spawn(move || {
+                    let before = me.state.lock().unwrap().file_peers.get(&ip).cloned();
+                    let Some(address) = crate::core::files::find_port(&ip) else {
+                        me.state.lock().unwrap().file_peers.remove(&ip);
+                        return before.is_some_and(|b| b.0.is_some());
+                    };
+                    // Same answer as last time, at the same place: nothing to ask.
+                    if before.as_ref().is_some_and(|(found, at)| found.as_ref().map_or(at.elapsed() < Duration::from_secs(60), |f| f.addresses.contains(&address))) {
+                        return false;
+                    }
+                    let found = match crate::core::files::identify(&address) {
+                        Ok((id, name, true)) => {
+                            logi!("directory: {name} takes files at {address}");
+                            Some(Found { id, name, addresses: vec![address] })
+                        }
+                        Ok((_, name, false)) => {
+                            logi!("directory: {name}'s bb1 is too old for files");
+                            None
+                        }
+                        Err(e) => {
+                            logi!("directory: {ip} didn't say whether it takes files: {e}");
+                            None
+                        }
+                    };
+                    let news = found.is_some() || before.is_some_and(|b| b.0.is_some());
+                    me.state.lock().unwrap().file_peers.insert(ip, (found, Instant::now()));
+                    news
+                })
+            })
+            .collect();
+        let changed = handles.into_iter().filter_map(|h| h.join().ok()).fold(false, |a, b| a | b);
+        let here: HashSet<&String> = candidates.iter().map(|p| &p.ip).collect();
+        self.state.lock().unwrap().file_peers.retain(|ip, _| here.contains(ip));
+        if changed {
+            (self.changed)();
+        }
     }
 
     pub fn build(&self, name: &str) -> Option<i64> {
@@ -237,6 +319,14 @@ impl Directory {
         s.lan_via_tailscale = lan_via_tailscale;
         s.peers = peers.unwrap_or_default();
         s.tailscale_running = running;
+        drop(s);
+        // Not waited for: a computer that doesn't answer mustn't hold up the list.
+        let me = self.clone();
+        std::thread::spawn(move || {
+            if let Ok(_one) = me.asking.try_lock() {
+                me.refresh_file_peers(&candidates);
+            }
+        });
     }
 
     /// Joins the sources into the list, and keeps previews going for the Macs that can send them.
@@ -387,7 +477,11 @@ impl Directory {
     fn run_preview(&self, target: &Target, stop: &AtomicBool) -> Result<(), String> {
         let name = target.label.clone();
         let mut ch = SideChannel::open(target, Duration::from_secs(3))?;
-        self.state.lock().unwrap().builds.insert(name.clone(), ch.host_build);
+        {
+            let mut s = self.state.lock().unwrap();
+            s.builds.insert(name.clone(), ch.host_build);
+            s.takes_files.insert(name.clone(), ch.takes_files);
+        }
         (self.changed)();
         if ch.host_build < MIN_PREVIEW_BUILD {
             return Ok(()); // too old to send its screen

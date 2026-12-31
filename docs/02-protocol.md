@@ -69,6 +69,28 @@ After `welcome` the host sends `mic` with a state: `missing` (no bb1 mic there) 
 
 Peers ignore message types they don't know, so these work with older builds on the other side (they're just not acted on).
 
+## Files
+
+A connection of its own per transfer, `purpose: "files"` in the client's hello, to port 47803 (any bb1 that's running) or 47800 (one that's shared). Only with peers whose hello lists `files` in `features`: check that before signing in. Besides the usual sign-in modes there's `host`: the secret of a pairing in the other direction. Why it's like this: [0007](decisions/0007-file-transfer.md).
+
+| Message | Direction | Purpose |
+|---|---|---|
+| `fileOffer` | sender → receiver | `id`, `name` ("holiday.mov", "3 files"), `files`, `bytes`. The same `id` again carries on where it stopped |
+| `fileReady` | receiver → sender | `index`, `offset`: send from here |
+| `fileItem` | sender → receiver | The next file, folder or link: `index`, `path` ("Holiday/day 1/beach.jpg"), `kind` (`file`, `folder`, `link`), `size`, `modified` (ms since 1970), `executable`, `target`. Folders come before what's in them, links last |
+| `fileEnd` | sender → receiver | That was everything |
+| `fileResult` | receiver → sender | `ok`, and why not. Only after `ok` is it saved |
+| `fileCancel` | both | Stop, and throw away what arrived |
+| `fileWaiting` | host → client, on the stream's connection | There's something for you (a `fileOffer`): come and get it |
+| `fileFetch` | client → host | The first message on that new connection: `id`. The host answers with `fileOffer` |
+
+A frame that doesn't start with `{` is binary, sealed like the rest:
+
+| Frame | Contents |
+|---|---|
+| Chunk | `0x01`, item index (u32), offset in the item (u64), then the bytes (256 KB at most) |
+| Receipt | `0x02`, bytes received on this connection (u64), `1` while a stream is running on the receiver's side (u8) |
+
 ## Pointer messages
 
 ```

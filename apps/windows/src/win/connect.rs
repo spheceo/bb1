@@ -107,9 +107,9 @@ fn register(class: PCWSTR, proc: WNDPROC) {
     }
 }
 
-pub fn create() -> HWND {
+pub fn create(visible: bool) -> HWND {
     // The shared React UI when WebView2 is there; otherwise this module draws the window.
-    if let Some(hwnd) = crate::win::webui::create() {
+    if let Some(hwnd) = crate::win::webui::create(visible) {
         return hwnd;
     }
     register(w!("bb1Home"), Some(wndproc));
@@ -141,6 +141,7 @@ pub fn create() -> HWND {
         // The window gets events from here on (before any background thread can post one).
         app::set_event_window(hwnd);
         let directory = Directory::start(|| app::post(UiEvent::HostsChanged));
+        crate::win::files::use_directory(&directory);
         let updater = Updater::start(|| app::post(UiEvent::HostsChanged));
         HOME.with(|h| {
             *h.borrow_mut() = Some(Home {
@@ -163,7 +164,9 @@ pub fn create() -> HWND {
             })
         });
         SetTimer(Some(hwnd), TIMER_TICK, 30_000, None);
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        if visible {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
         hwnd
     }
 }
@@ -717,6 +720,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             info.ptMinTrackSize = POINT { x: scale(hwnd, 480), y: scale(hwnd, 400) };
             LRESULT(0)
         }
+        WM_COPYDATA => crate::win::files::copied(lparam),
         WM_CLOSE => unsafe {
             // bb1 keeps running by the clock (sharing, updates); Quit is in the icon's menu.
             let _ = ShowWindow(hwnd, SW_HIDE);

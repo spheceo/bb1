@@ -67,6 +67,45 @@ export interface Settings {
   allowPairing: boolean;
   sharing: boolean;
   nightly: boolean;
+  /** Take files from the other computers. */
+  receiveFiles?: boolean;
+}
+
+/** One transfer. The app writes the words, so they're the same in the stream window and here. */
+export interface Transfer {
+  id: string;
+  /** "holiday.mov", "3 files" */
+  name: string;
+  peer: string;
+  incoming: boolean;
+  phase: "waiting" | "moving" | "done" | "failed" | "cancelled";
+  /** 0…1 */
+  fraction: number;
+  /** "Sending to Studio", "Saved in Downloads/bb1", or what went wrong. */
+  status: string;
+  /** "1.2 of 4.2 GB, 2 min left" */
+  progress?: string;
+}
+
+export interface FilesState {
+  /** Where files that come in are saved ("~/Downloads/bb1"), and whether that's the usual place. */
+  folder: string;
+  isDefault: boolean;
+  /** Computers where bb1 is open: they can be sent files, connected or not. */
+  to: { id: string; name: string }[];
+  /** Newest first. */
+  transfers: Transfer[];
+  /** Files waiting for a computer to be picked (dropped here, or "Send with bb1"). */
+  sending?: { label: string };
+}
+
+/** Files dragged over the window. The web view doesn't tell the page where they are on the disk, so the
+ *  app takes the drop and tells the page where the pointer is (px in the page). */
+export interface DropEvent {
+  kind: "over" | "leave" | "drop";
+  x?: number;
+  y?: number;
+  count?: number;
 }
 
 /** The update button at the top: "Install Update", "Updating · 40%", "Updated". The version is in Settings. */
@@ -137,8 +176,10 @@ export interface State {
     /** How to allow it, where it takes more than a switch. */
     accessibilitySteps?: string;
   };
-  /** Mac: how bb1 sits on this computer. */
-  app?: { openAtLogin: boolean; keepRunning: boolean; dock: "always" | "open" | "never" };
+  /** Sending files. Absent: this app can't. */
+  files?: FilesState;
+  /** Mac, Linux: how bb1 sits on this computer. `dock`: Mac only. */
+  app?: { openAtLogin: boolean; keepRunning: boolean; dock?: "always" | "open" | "never" };
 }
 
 export type Command =
@@ -179,5 +220,18 @@ export type Command =
   /** Asks for the admin password. Also how an outdated one is replaced. */
   | { cmd: "installMic" }
   | { cmd: "removeMic" }
+  // Files
+  /** Pick files in the system's own window, then send them. */
+  | { cmd: "pickFiles"; to: string }
+  /** Send what's waiting (`files.sending`, or what was just dropped). */
+  | { cmd: "sendFiles"; to: string }
+  | { cmd: "forgetDropped" }
+  | { cmd: "cancelTransfer"; id: string }
+  | { cmd: "clearTransfer"; id: string }
+  | { cmd: "retryTransfer"; id: string }
+  | { cmd: "showTransfer"; id: string }
+  | { cmd: "openFolder" }
+  | { cmd: "chooseFolder" }
+  | { cmd: "resetFolder" }
   | { cmd: "fixPermission"; which: "screenRecording" | "accessibility" }
   | { cmd: "setApp"; app: Partial<NonNullable<State["app"]>> };

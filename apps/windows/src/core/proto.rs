@@ -77,6 +77,20 @@ pub struct ClientHello {
     /// Codecs this client decodes. Windows: only "h264".
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub codecs: Option<Vec<String>>,
+    /// What else this bb1 can do: "files" (it can be sent files). Older ones leave it out.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub features: Option<Vec<String>>,
+}
+
+/// In `features`: files can go to and from this bb1 (core/files.rs).
+pub const FEATURE_FILES: &str = "files";
+
+pub fn my_features() -> Option<Vec<String>> {
+    Some(vec![FEATURE_FILES.into()])
+}
+
+pub fn takes_files(features: &Option<Vec<String>>) -> bool {
+    features.as_ref().is_some_and(|f| f.iter().any(|f| f == FEATURE_FILES))
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -94,6 +108,9 @@ pub struct HostHello {
     pub ecdh_pub: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub app_build: Option<i64>,
+    /// As in ClientHello.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub features: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -287,6 +304,37 @@ pub struct RumbleMsg {
     pub small: i64,
 }
 
+/// What's about to be sent: a file, a folder, or several.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct FileOffer {
+    /// The transfer's ID. The same one again carries on where it stopped.
+    pub id: String,
+    /// "holiday.mov", or "3 files"
+    pub name: String,
+    /// How many files, and their size together.
+    pub files: i64,
+    pub bytes: u64,
+}
+
+/// One file or folder of a transfer. Its contents follow as binary frames.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct FileItem {
+    pub index: i64,
+    /// Where it goes, with "/" between folders: "Holiday/day 1/beach.jpg"
+    pub path: String,
+    /// "file", "folder" or "link"
+    pub kind: String,
+    pub size: u64,
+    /// Milliseconds since 1970.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub modified: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub executable: Option<bool>,
+    /// A link: what it points at, relative to where it is.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub target: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum Msg {
@@ -348,6 +396,29 @@ pub enum Msg {
     },
     Gamepad(V<GamepadMsg>),
     Rumble(V<RumbleMsg>),
+
+    // Files, on "files" connections (docs/02-protocol.md)
+    FileOffer(V<FileOffer>),
+    /// Receiver: send from here (not 0, 0 when an interrupted transfer carries on).
+    FileReady {
+        index: i64,
+        offset: u64,
+    },
+    FileItem(V<FileItem>),
+    FileEnd {},
+    /// Receiver: everything's saved, or why not.
+    FileResult {
+        ok: bool,
+        message: String,
+    },
+    /// Either side: stop, and throw away what arrived.
+    FileCancel(V<String>),
+    /// Host → client, on the stream's connection: there's something for you, come and get it.
+    FileWaiting(V<FileOffer>),
+    /// The answer to that, on a new "files" connection.
+    FileFetch {
+        id: String,
+    },
 }
 
 impl Msg {
