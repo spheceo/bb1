@@ -175,6 +175,8 @@ pub trait Events: Send + Sync + 'static {
 #[derive(Default)]
 pub struct Counters {
     pub received: AtomicU64,
+    /// Video packets, of finished frames or not.
+    pub video_packets: AtomicU64,
     /// Frames handed to the decoder.
     pub accepted: AtomicU64,
     /// Set by the app.
@@ -258,9 +260,9 @@ enum Ev {
     Rejected(String),
 }
 
-impl Client {
-    pub fn start(target: Target, events: Arc<dyn Events>, sound: bool, cursor_in_video: bool) -> Client {
-        let shared = Arc::new(Shared {
+impl Shared {
+    fn new(target: Target, events: Arc<dyn Events>, sound: bool, cursor_in_video: bool) -> Arc<Shared> {
+        Arc::new(Shared {
             target: Mutex::new(target),
             events,
             counters: Counters::default(),
@@ -277,7 +279,13 @@ impl Client {
             path: Mutex::new(String::new()),
             tcp: Mutex::new(None),
             session: AtomicU64::new(0),
-        });
+        })
+    }
+}
+
+impl Client {
+    pub fn start(target: Target, events: Arc<dyn Events>, sound: bool, cursor_in_video: bool) -> Client {
+        let shared = Shared::new(target, events, sound, cursor_in_video);
         let s = shared.clone();
         std::thread::Builder::new().name("bb1 connection".into()).spawn(move || supervise(s)).unwrap();
         Client { shared }
@@ -809,7 +817,7 @@ fn run_session(shared: &Arc<Shared>) -> (End, bool) {
 struct Sample {
     us: u64,
     sent: u64,
-    received: u64,
+    packets: u64,
     accepted: u64,
     decoded: u64,
     displayed: u64,
@@ -1009,7 +1017,7 @@ impl Session {
         self.history.push(Sample {
             us: now,
             sent: p.sent,
-            received: c.received.load(Relaxed),
+            packets: c.video_packets.load(Relaxed),
             accepted: c.accepted.load(Relaxed),
             decoded: c.decoded.load(Relaxed),
             displayed: c.displayed.load(Relaxed),
@@ -1046,11 +1054,16 @@ impl Session {
             return None;
         }
         let sent = latest.sent.wrapping_sub(past.sent);
-        let received = latest.received.wrapping_sub(past.received);
-        let accepted = latest.accepted.wrapping_sub(past.accepted);
+        let arrived = latest.packets.wrapping_sub(past.packets);
+        // Counted up to a moment ago: after a big frame, the ones held up behind it arrive all at once, and the
+        // decoder needs a moment for them.
+        let before = self.history.iter().rev().find(|s| latest.us - s.us >= 400_000).unwrap_or(past);
+        let accepted = before.accepted.wrapping_sub(past.accepted);
         let decoded = latest.decoded.wrapping_sub(past.decoded);
+        let were_decoded = before.decoded.wrapping_sub(past.decoded);
         let displayed = latest.displayed.wrapping_sub(past.displayed);
-        if sent >= 3 && received == 0 {
+        // Packets, not whole frames: on a slow line a big frame takes a while, and that's no reason to start over.
+        if sent >= 3 && arrived == 0 {
             if self.udp_reset_us == 0 || now - self.udp_reset_us > 6_000_000 {
                 logi!("client: host sent {sent} frames but none arrived; reopening the video path");
                 self.udp_reset_us = now;
@@ -1066,7 +1079,7 @@ impl Session {
                 self.udp_reset_us = 0;
                 return Some(End::Closed("video still not arriving after reopening the video path".into()));
             }
-        } else if ((accepted >= 3 && decoded == 0) || (decoded >= 3 && displayed == 0)) && now - self.decoder_reset_us > 2_000_000 {
+        } else if ((accepted >= 3 && decoded == 0) || (were_decoded >= 3 && displayed == 0)) && now - self.decoder_reset_us > 2_000_000 {
             logi!("client: {accepted} frames went to the decoder, {decoded} came out, {displayed} shown; resetting the decoder");
             self.decoder_reset_us = now;
             self.checks_resume_us = now + 3_000_000;
@@ -1164,11 +1177,20 @@ fn request_keyframe(shared: &Shared, vs: &mut VideoState, reason: &str) {
     if now - vs.last_keyframe_request_us <= (rtt * 6 / 5).max(200_000) {
         return;
     }
+    // One is already on its way in: a second would only slow it down.
+    if arriving_keyframe(vs, now, rtt).is_some() {
+        return;
+    }
     vs.last_keyframe_request_us = now;
     shared.counters.keyframe_requests.fetch_add(1, Relaxed);
     if let Some(tx) = shared.writer.lock().unwrap().as_ref() {
         let _ = tx.send(Msg::RequestKeyframe { reason: reason.into() });
     }
+}
+
+/// The keyframe that's partly here, with the rest still coming (or asked for again: that takes a round trip).
+fn arriving_keyframe(vs: &VideoState, now: u64, rtt: u64) -> Option<u32> {
+    vs.reassembler.arriving_keyframe(now, (rtt * 2 + 100_000).max(300_000))
 }
 
 // MARK: Video path
@@ -1237,6 +1259,7 @@ fn handle_datagram(shared: &Shared, data: &[u8]) {
         }
         return;
     }
+    shared.counters.video_packets.fetch_add(1, Relaxed);
     if let Some(frame) = vs.reassembler.add(data, now_us()) {
         shared.counters.received.fetch_add(1, Relaxed);
         process(shared, &mut vs, frame);
@@ -1264,6 +1287,9 @@ fn process(shared: &Shared, vs: &mut VideoState, frame: Frame) {
         return;
     }
     if vs.waiting_for_keyframe {
+        // Keep it. If the keyframe needs a packet resent, the frames after it get here first; without them
+        // the picture stopped again right after the keyframe, and far away that went round and round.
+        hold(vs, frame);
         request_keyframe(shared, vs, "waiting for keyframe");
         return;
     }
@@ -1271,6 +1297,7 @@ fn process(shared: &Shared, vs: &mut VideoState, frame: Frame) {
         deliver(shared, vs, frame);
         drain_pending(shared, vs);
     } else if frame.epoch != vs.current_epoch {
+        hold(vs, frame);
         give_up_on_gap(shared, vs, "frame from a restarted encoder");
     } else {
         vs.pending.insert(frame.frame_id, frame);
@@ -1279,6 +1306,16 @@ fn process(shared: &Shared, vs: &mut VideoState, frame: Frame) {
         }
         if !vs.supports_v2 {
             give_up_on_gap(shared, vs, "lost frame");
+        }
+    }
+}
+
+/// Keeps a frame for after the keyframe (the newest 600: ten seconds' worth).
+fn hold(vs: &mut VideoState, frame: Frame) {
+    vs.pending.insert(frame.frame_id, frame);
+    if vs.pending.len() > 600 {
+        if let Some(&oldest) = vs.pending.keys().min() {
+            vs.pending.remove(&oldest);
         }
     }
 }
@@ -1295,12 +1332,12 @@ fn drain_pending(shared: &Shared, vs: &mut VideoState) {
     vs.gap_since_us = if vs.pending.is_empty() { 0 } else { now_us() };
 }
 
-/// The missing frame isn't coming: start over from a keyframe.
+/// The missing frame isn't coming: start over from a keyframe. Frames already here stay: that keyframe may
+/// be among the ones still arriving, and then they follow it.
 fn give_up_on_gap(shared: &Shared, vs: &mut VideoState, reason: &str) {
     let first_pending = vs.pending.keys().min().copied().unwrap_or(vs.last_frame_id.wrapping_add(2));
     let missing = if first_pending > vs.last_frame_id { (first_pending - vs.last_frame_id - 1) as u64 } else { 1 };
     shared.counters.lost_frames.fetch_add(missing.max(1), Relaxed);
-    vs.pending.clear();
     vs.gap_since_us = 0;
     vs.waiting_for_keyframe = true;
     request_keyframe(shared, vs, reason);
@@ -1332,16 +1369,26 @@ fn ask_for_resends(shared: &Shared) {
     }
     let now = now_us();
     let rtt = shared.rtt_us.load(Relaxed);
-    let retry = (rtt * 3 / 2).max(8_000);
+    let retry = (rtt * 6 / 5).max(8_000);
     let last = vs.last_frame_id;
-    let requests = vs.reassembler.requests(now, 3_000, retry, 4);
+    // Nothing before the keyframe we're waiting for is worth a resend any more.
+    if vs.waiting_for_keyframe {
+        if let Some(keyframe) = arriving_keyframe(&vs, now, rtt).filter(|k| *k > vs.reassembler.floor() + 1) {
+            vs.reassembler.set_floor(keyframe - 1);
+        }
+    }
+    let requests = vs.reassembler.requests(now, Reassembler::patience_us(rtt), retry, 4);
     for r in requests.into_iter().filter(|r| r.frame_id > last) {
         shared.counters.nacks_sent.fetch_add(1, Relaxed);
         if let Some(tx) = shared.writer.lock().unwrap().as_ref() {
             let _ = tx.send(Msg::Nack(v(NackMsg { frame_id: r.frame_id, indices: r.indices })));
         }
     }
-    if vs.gap_since_us > 0 && now - vs.gap_since_us > (rtt * 4).max(80_000) {
+    // A big frame may still be coming in, in parts. Starting over from a keyframe (bigger still) takes longer.
+    if vs.gap_since_us > 0
+        && now - vs.gap_since_us > (rtt * 5).max(80_000) // (time for the fourth try)
+        && (now - vs.gap_since_us > rtt * 8 || !vs.reassembler.is_arriving(vs.last_frame_id.wrapping_add(1), now, rtt * 2))
+    {
         give_up_on_gap(shared, &mut vs, "lost frame (resend didn't arrive in time)");
     }
 }
@@ -1349,6 +1396,84 @@ fn ask_for_resends(shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::video::{KEYFRAME_FLAG, VIDEO_TYPE, aad};
+
+    #[derive(Default)]
+    struct Shown(Mutex<Vec<u64>>);
+    impl Events for Shown {
+        fn status(&self, _: &str, _: bool) {}
+        fn ended(&self, _: &str) {}
+        fn ask_code(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn video(&self, _: FramePayload, capture_us: u64) {
+            self.0.lock().unwrap().push(capture_us);
+        }
+    }
+
+    /// Frame `id` in `count` packets (its capture time is its number, to tell them apart).
+    fn packets(key: &[u8; 32], id: u32, keyframe: bool, count: usize) -> Vec<Vec<u8>> {
+        let flags = if keyframe { KEYFRAME_FLAG } else { 0 };
+        let mut payload = vec![1, 0];
+        payload.resize(count * 100 - 16, 7); // the seal adds 16
+        let sealed = crypto::FrameCrypto::seal(&payload, key, id, &aad(flags, 1, id, id as u64));
+        sealed
+            .chunks(sealed.len().div_ceil(count))
+            .enumerate()
+            .map(|(i, part)| {
+                let mut p = vec![VIDEO_TYPE, flags, 1, 0];
+                p.extend_from_slice(&id.to_le_bytes());
+                p.extend_from_slice(&(i as u16).to_le_bytes());
+                p.extend_from_slice(&(count as u16).to_le_bytes());
+                p.extend_from_slice(&(id as u64).to_le_bytes());
+                p.extend_from_slice(part);
+                p
+            })
+            .collect()
+    }
+
+    /// A keyframe that needs a packet resent finishes after the frames that follow it got here. They were thrown
+    /// away, so the picture stopped again right after the keyframe, which asked for another keyframe…
+    #[test]
+    fn frames_after_a_late_keyframe_are_kept() {
+        let shown = Arc::new(Shown::default());
+        let shared = Shared::new(Target::new("127.0.0.1:1", "nobody"), shown.clone(), false, false);
+        let (tx, rx) = unbounded();
+        let key = [5; 32];
+        let keys = SessionKeys { client_to_host: [1; 32], host_to_client: [2; 32], video: key };
+        {
+            let mut vs = shared.video.lock().unwrap();
+            *vs = VideoState { keys: Some(keys), supports_v2: true, ..Default::default() };
+        }
+        *shared.writer.lock().unwrap() = Some(tx);
+        shared.rtt_us.store(300_000, Relaxed);
+
+        let keyframe = packets(&key, 1, true, 20);
+        for p in &keyframe[..19] {
+            handle_datagram(&shared, p);
+        }
+        for id in 2..=10 {
+            packets(&key, id, false, 2).iter().for_each(|p| handle_datagram(&shared, p));
+        }
+        assert!(shown.0.lock().unwrap().is_empty());
+        handle_datagram(&shared, &keyframe[19]);
+        assert_eq!(*shown.0.lock().unwrap(), (1..=10).collect::<Vec<u64>>());
+        // And nothing asked for another keyframe while this one was coming.
+        assert!(!rx.try_iter().any(|m| matches!(m, Msg::RequestKeyframe { .. })));
+
+        // The same when the picture was already running: frame 11 never comes, a keyframe (20) is late.
+        for id in 12..=15 {
+            packets(&key, id, false, 1).iter().for_each(|p| handle_datagram(&shared, p));
+        }
+        let keyframe = packets(&key, 20, true, 5);
+        keyframe[..4].iter().for_each(|p| handle_datagram(&shared, p));
+        packets(&key, 21, false, 1).iter().for_each(|p| handle_datagram(&shared, p));
+        give_up_on_gap(&shared, &mut shared.video.lock().unwrap(), "test");
+        handle_datagram(&shared, &keyframe[4]);
+        packets(&key, 22, false, 1).iter().for_each(|p| handle_datagram(&shared, p));
+        assert_eq!(shown.0.lock().unwrap()[10..], [20, 21, 22]);
+        assert!(shared.video.lock().unwrap().pending.is_empty());
+    }
 
     #[test]
     fn addresses_get_the_default_port() {

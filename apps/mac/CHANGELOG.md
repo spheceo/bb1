@@ -7,6 +7,7 @@ channel (Settings → App → Updates).
 
 ## Next version (on the Nightly channel now)
 
+- **Much better from far away:** with a computer on the other side of the world, the picture could freeze for good: one lost piece of a full picture made bb1 throw away everything after it and ask for another full picture, over and over. It now keeps what arrives and carries on from there. It also starts at a speed most connections can take, notices sooner when the connection can't keep up, and shows fewer frames a second instead of falling further behind. Update both computers. With a 4K screen on a slow connection, a lower resolution on the computer you connect to still helps a lot.
 - **Send files to your other computers, any size:** drag them onto the other computer's screen while you're connected, or onto bb1's own window to pick who gets them. It works from the server to the client too. A photo, a film or a whole folder, it's all the same, and if the connection drops halfway it carries on from where it was.
 - **You don't have to be connected:** it's enough that bb1 is open on the other computer. Click bb1 in the menu bar and pick Send Files, or drop files on its icon. In Finder, right-click a file and pick Send with bb1 (it may be under Services or Quick Actions).
 - **Files arrive in Downloads/bb1:** choose another folder in Settings → Files, or turn receiving off. Only computers that can already connect without a code can send you anything, and bb1 never opens what arrives.

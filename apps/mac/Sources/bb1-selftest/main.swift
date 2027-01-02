@@ -83,6 +83,64 @@ check("a frame never seen is asked for whole", whole.contains { $0.frameId == 3 
 r2.floor = 4
 check("nothing asked below the floor", r2.requests(nowUs: 60_000, quietUs: 3_000, retryUs: 8_000, maxTries: 4).isEmpty)
 
+// Far away: a big keyframe may take seconds to trickle in, and packets arrive unevenly
+let r3 = Reassembler()
+let slow = Packetizer.packets(sealed: sealed, flags: VideoPacketHeader.keyframeFlag, epoch: 1, frameId: 7, captureUs: 0)
+var slowDone = false, knownToArrive = true
+for (i, p) in slow.enumerated() {
+    let now = UInt64(i) * 20_000
+    r3.expire(nowUs: now, maxAgeUs: 1_300_000)
+    if i > 0, r3.arrivingKeyframe(nowUs: now, withinUs: 700_000) != 7 { knownToArrive = false }
+    if r3.add(p, nowUs: now) != nil { slowDone = true }
+}
+check("a keyframe that takes \(slow.count / 50) s is kept until it's whole", slowDone && knownToArrive)
+_ = r3.add(Packetizer.packets(sealed: sealed, flags: VideoPacketHeader.keyframeFlag, epoch: 1, frameId: 9, captureUs: 0)[0], nowUs: 10_000_000)
+check("one that stopped coming isn't waited for", r3.arrivingKeyframe(nowUs: 11_000_000, withinUs: 700_000) == nil
+      && r3.expire(nowUs: 12_000_000, maxAgeUs: 1_300_000) == 1)
+check("resends wait longer far away", Reassembler.patienceUs(rttUs: 8_000) == 3_000 && Reassembler.patienceUs(rttUs: 300_000) == 37_500)
+let r4 = Reassembler()
+func tiny(_ id: UInt32) -> Data { Packetizer.packets(sealed: Data([1]), flags: 0, epoch: 1, frameId: id, captureUs: 0)[0] }
+_ = r4.add(tiny(1), nowUs: 0); _ = r4.add(tiny(3), nowUs: 1_000)
+check("a frame that was overtaken isn't asked for", r4.requests(nowUs: 11_000, quietUs: 37_500, retryUs: 450_000, maxTries: 4).isEmpty
+      && r4.add(tiny(2), nowUs: 12_000)?.wasRetransmitted == false)
+
+let r5 = Reassembler()
+var askedFor: [UInt16] = []
+for (i, p) in slow.prefix(100).enumerated() { // 8 ms apart, like a big frame on a slow line
+    let now = UInt64(i) * 8_000
+    if i != 5 && i != 50 { _ = r5.add(p, nowUs: now) }
+    askedFor += r5.requests(nowUs: now + 4_000, quietUs: 3_000, retryUs: 15_000_000, maxTries: 4).flatMap { $0.indices ?? [] }
+}
+check("only what's lost is asked for while the rest is still coming", askedFor == [5, 50])
+check("the rest once it stops", r5.requests(nowUs: 900_000, quietUs: 3_000, retryUs: 15_000_000, maxTries: 4).first?.indices?.first == 100
+      && r5.requests(nowUs: 950_000, quietUs: 3_000, retryUs: 15_000_000, maxTries: 4).isEmpty)
+
+// The bitrate follows the line
+var noisy = LineRate(), cuts = 0
+for i in 0..<120 {
+    let packets = UInt64(3000 * noisy.rate), before = noisy.rate
+    noisy.step(packets: packets, resent: packets * UInt64(5 + i % 5) / 100, backingUp: false, lowest: 0.15)
+    if i >= 20 && noisy.rate < before { cuts += 1 }
+}
+check("steady noise isn't taken for congestion", cuts <= 2 && noisy.rate >= 0.8)
+check("a 4K screen can go down to 3 Mbps", abs(LineRate.lowest(fullMbps: 80) * 80 - 3) < 0.001 && LineRate.lowest(fullMbps: 20) == 0.15)
+var slowLine = LineRate(rate: 15 / 80)
+for _ in 0..<20 { // carries 4 Mbps
+    let sent = 80 * slowLine.rate, packets = sent * 104
+    slowLine.step(packets: UInt64(packets), resent: UInt64(packets * max(0, (sent - 4) / sent)), backingUp: false, lowest: LineRate.lowest(fullMbps: 80))
+}
+check("it gets down to what a slow line carries", slowLine.rate * 80 < 8)
+var moved = LineRate(rate: 0.5), atHome = LineRate(), farAway = LineRate()
+for full in [30.0, 80] { moved.resize(fullMbps: full, isFar: true); atHome.resize(fullMbps: full, isFar: false); farAway.resize(fullMbps: full, isFar: true) }
+check("another screen size keeps what the line carries", abs(moved.rate * 80 - 15) < 0.001 && atHome.rate == 1 && abs(farAway.rate * 80 - 30) < 0.001)
+var delay = LineDelay(), firstCut: Int?
+for i in 0..<20 where delay.note(ms: i < 10 ? 300 : 700, nowUs: UInt64(i + 1) * 250_000) != nil && firstCut == nil { firstCut = i }
+check("a line that backs up for a second is noticed", firstCut == 13 && delay.normalMs == 300)
+var spiky = LineDelay()
+check("a spike isn't", !(0..<40).contains { spiky.note(ms: $0 % 8 == 7 ? 900 : 300, nowUs: UInt64($0 + 1) * 250_000) != nil })
+check("home-network endpoints", Tailscale.isPrivateEndpoint("192.168.1.20:41641") && Tailscale.isPrivateEndpoint("[fd00::1]:41641")
+      && !Tailscale.isPrivateEndpoint("100.64.0.1:41641") && !Tailscale.isPrivateEndpoint("203.0.113.9:41641") && !Tailscale.isPrivateEndpoint("[2001:db8::1]:41641"))
+
 // UDP hello
 let hello = UDPHello.make(sessionId: 77, key: keysA.video)
 check("udp hello parses", UDPHello.parse(hello) == 77 && UDPHello.verify(hello, key: keysB.video))

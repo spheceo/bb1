@@ -62,18 +62,21 @@ When the screen is changing (for example, input just arrived on the host), the f
 | 1 | Client missing packets for a frame | `RECOVER` → host sends keyframe | < 50 ms |
 | 2 | Client `decoded` or `displayed` stalls while `received` keeps going | Client resets its decoder (or display layer), asks for a keyframe | < 200 ms |
 | 3 | Host `captured` or `encoded` stalls while the screen is changing (input arrived, no frame within ~300 ms), or encoder error | Host rebuilds the encoder (new `stream_epoch`), then the capture stream if needed | < 500 ms |
-| 4 | No heartbeat for 2 s (4 s on the Windows/Linux client, whose host waits 5 s: far-away lines stall for 2–3 s and come back), **or** video still stalled 2 s after steps 1–3 | Client reconnects the transport, same pairing, no user action | < 1 s on LAN |
+| 4 | No heartbeat for 2 s (4 s far away, and always on the Windows/Linux client: far-away lines stall for 2–3 s and come back; the host waits 5 s), **or** video still stalled 2 s after steps 1–3 | Client reconnects the transport, same pairing, no user action | < 1 s on LAN |
 | 5 | Still broken after 3 reconnects | Client shows a clear message with the last error; host restarts its pipeline | — |
 
 The user should only ever see steps 4–5 as a brief "Reconnecting…" badge.
 
 ## Far-away Macs
 
-Over a Tailscale relay to another continent the round trip is ~300 ms, and relays don't carry LAN-sized bursts.
+To another continent the round trip is ~300 ms, over a Tailscale relay or a direct path alike, and the line often carries less than 10 Mbps. Every lost packet costs a round trip, and whatever doesn't fit the slowest part of the way is dropped there.
 
-- **Resend windows scale with the round trip.** The client keeps a half-received frame for 4× RTT + 100 ms (at least 250 ms) and gives up on a gap after 4× RTT; the host keeps sent packets for 2 s. With fixed short windows every lost packet became a freeze plus a keyframe.
-- **Rate follows loss.** Once a second the host compares packets resent with packets sent. At least 4 resent and at least 2% of what was sent: bitrate and burst pacing drop to 70% (down to 15%). After 4 clean seconds they go up 15% at a time, back to full. Over a Tailscale relay a session starts at 40%. The bitrate changes on the live encoder (no keyframe).
-- **Bursts fit the relay.** On a constrained path big frames are paced at ~3× the bitrate in steps of 8 packets (a Tailscale relay drops what overflows its short queue; on a LAN it's 300 Mbps in steps of 32).
+- **Frames behind a late keyframe are kept.** While the client waits for a keyframe it keeps the frames that follow (up to 600) and plays them when it's complete. It used to throw them away, so a keyframe that needed even one resend arrived without its followers: a freeze, another keyframe, and round again without end.
+- **Resend windows scale with the round trip.** The client keeps a half-received frame for 4× RTT + 100 ms (at least 250 ms) after its last packet, and gives up on a gap after 5× RTT (8× while it's still arriving); the host keeps sent packets for 2 s, keyframes for 6 s. Only real holes are asked for, not the end of a frame that's still being sent.
+- **No keyframe on top of a keyframe.** The client doesn't ask for one while one is arriving, and the host ignores a request while one is on its way.
+- **Rate follows the line.** Once a second the host compares packets asked for again with packets sent, against the line's usual loss; round trips that stay well above normal mean the line is queuing up, before anything is lost. Either one lowers the bitrate (down to 15%, or 3 Mbps if that's less). It climbs back while nothing extra is lost, slowly near the rate that was too much last time, and not on an idle screen, which says nothing about the line.
+- **Starting gently.** Over Tailscale a session starts at 10 Mbps (half quality at most) and climbs; one seen in the last day starts where it left off; one on the home network goes to full. The rate is kept in Mbps when the screen's size changes.
+- **Nothing in bursts.** Far away the host sends at 1.3× the bitrate, a few packets at a time, resends included. When over 0.1 s is waiting it skips frames instead: fewer a second, not later and later. Small frames and resends go twice, 20 ms apart.
 - **One keyframe request per round trip.** Requests are spaced by at least 1.2× RTT, re-asks by 1.5× RTT + 100 ms; before the first pong the RTT is guessed as half the handshake time.
 - **Tiles show the real round trip:** the dashboard pings the host on its preview connection (build 24+ hosts answer) rather than timing the picture download.
 
@@ -87,4 +90,5 @@ Over a Tailscale relay to another continent the round trip is ~300 ms, and relay
 
 - **Soak test:** leave a session running for 4+ hours with a script that moves windows and scrolls on the host. Count recoveries per step. Target: zero step 4–5 events on LAN.
 - **Fault injection:** a debug menu that kills capture, invalidates the encoder, drops 5% of packets, or blocks the network for 3 s. Each must recover without a hand on the keyboard.
+- **The other side of the world:** `apps/mac/scripts/far-away-test.sh` streams over a simulated line (300 ms, 2% loss, 6 Mbps) and fails if the picture freezes or reconnects.
 - **Test the Wi-Fi spike separately:** run the client on Ethernet once. If spikes disappear, it's the client's Wi-Fi, not bb1.

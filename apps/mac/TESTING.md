@@ -132,6 +132,7 @@ swift run bb1-selftest             # protocol/crypto checks
 scripts/recovery-test.sh           # break things on purpose, check recovery (test pattern)
 scripts/recovery-test.sh --screen  # same, with real screen capture
 scripts/multi-client-test.sh       # two computers at once; one computer connecting twice
+scripts/far-away-test.sh           # a stream over a slow, lossy line to the other side of the world
 swift run bb1 host --help          # host options
 swift run bb1 client --help        # client options
 ```

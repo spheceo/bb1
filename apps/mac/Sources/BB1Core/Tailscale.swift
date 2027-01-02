@@ -128,6 +128,24 @@ public enum Tailscale {
         return parts.count == 4 && parts[0] == 100 && (64...127).contains(parts[1])
     }
 
+    /// Is the device at this address reached directly on the home network (the same house, not across the internet)?
+    public static func isAtHome(_ ip: String, in status: Status?) -> Bool {
+        status?.peers.first { $0.ip == ip }?.directAddress.map(isPrivateEndpoint) ?? false
+    }
+
+    /// "192.168.1.20:41641" or "[fd00::1]:41641": a private (home-network) address?
+    public static func isPrivateEndpoint(_ endpoint: String) -> Bool {
+        guard let colon = endpoint.lastIndex(of: ":") else { return false }
+        let host = endpoint[..<colon].trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+        let v4 = host.split(separator: ".").compactMap { UInt8($0) }
+        if v4.count == 4 {
+            return v4[0] == 10 || (v4[0] == 172 && (16...31).contains(v4[1])) || (v4[0] == 192 && v4[1] == 168)
+                || (v4[0] == 169 && v4[1] == 254)
+        }
+        guard host.contains(":"), let first = UInt16(host.prefix { $0 != ":" }, radix: 16) else { return false }
+        return first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+    }
+
     /// "direct", "relayed via jnb", or nil if not a Tailscale peer.
     public static func pathDescription(to ip: String, in status: Status?) -> String? {
         guard let peer = status?.peers.first(where: { $0.ip == ip }) else { return nil }

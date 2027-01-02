@@ -296,6 +296,13 @@ struct DelayState {
     last_cut: Option<Instant>,
 }
 
+impl DelayState {
+    /// The round trip without any queue (the lowest in the last 30 s), in ms.
+    fn normal(&self) -> Option<f64> {
+        self.samples.iter().map(|(_, r)| *r).reduce(f64::min)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct RateState {
     rate: f64,
@@ -305,6 +312,19 @@ struct RateState {
     loss_floor: f64,
     /// Seconds that have gone into `loss_floor`.
     loss_seconds: u32,
+    /// The full bitrate `rate` is a share of (0: not known yet).
+    full: f64,
+}
+
+impl RateState {
+    /// Another screen size has another full bitrate, but the line still carries the same: 12% of a 4K screen's
+    /// is 33% of a smaller one's.
+    fn resize(&mut self, full: f64) {
+        if self.full > 0.0 && full > 0.0 && self.full != full && self.rate < 1.0 {
+            self.rate = (self.rate * self.full / full).min(1.0);
+        }
+        self.full = full;
+    }
 }
 
 impl Session {
@@ -931,7 +951,8 @@ fn stream_session(shared: &Arc<Shared>, authed: Authed, writer: (TcpStream, Stre
     // A computer coming in over Tailscale may be across town: its whole first keyframe at full quality
     // can back its line up for 15 s (LEPC, 2026-11-21: 1.5 s behind at 30 Mbps). Start it at half and
     // climb; one that turns out to be on the home network goes to full once its path is known.
-    let start = remembered.unwrap_or(RateState { rate: if over_tailscale { 0.5 } else { 1.0 }, ..Default::default() });
+    // (Half, but never more than 15 Mbps: half of a 4K screen's 80 is still more than most lines carry.)
+    let start = remembered.unwrap_or(RateState { rate: if over_tailscale { (15.0 / bitrate as f64).min(0.5) } else { 1.0 }, ..Default::default() });
     let start_rate = start.rate;
     let s = Arc::new(Session {
         id,
@@ -997,8 +1018,11 @@ fn stream_session(shared: &Arc<Shared>, authed: Authed, writer: (TcpStream, Stre
             if let Some((path, home)) = tailscale::path(&ip) {
                 logi!("host: {} is connected via Tailscale, {path}", s2.name);
                 // A relay drops whatever doesn't fit its short queue: start gently.
+                let relay = (12.0 / bitrate as f64).min(0.4);
                 if path.starts_with("relayed") {
-                    set_rate(&sh, &s2, 0.4, "Tailscale relay");
+                    if s2.rate.lock().unwrap().rate > relay {
+                        set_rate(&sh, &s2, relay, "Tailscale relay");
+                    }
                 } else if home && remembered.is_none() && s2.rate.lock().unwrap().rate == start_rate && start_rate < 1.0 {
                     // Not if the bitrate has already had to come down.
                     set_rate(&sh, &s2, 1.0, "on the home network");
@@ -1352,8 +1376,13 @@ fn publish_displays(shared: &Shared, video: &dyn VideoBackend, force: bool) {
 
 fn open_viewer(shared: &Shared, video: &mut dyn VideoBackend, s: &Arc<Session>, size: (u32, u32), fps: u32) -> bool {
     let full = shared.cfg.bitrate_mbps.unwrap_or_else(|| default_bitrate_mbps(size.0, size.1));
-    let rate = s.rate.lock().unwrap().rate;
+    let rate = {
+        let mut r = s.rate.lock().unwrap();
+        r.resize(full as f64);
+        r.rate
+    };
     let mbps = ((full as f64 * rate).round() as u32).max(3);
+    s.pace.store(pace_for(mbps as f64), Relaxed);
     if let Err(e) = video.open_viewer(s.id, fps, mbps * 1000) {
         logi!("encoder: couldn't start one for {}: {e}", s.name);
         s.send(&Msg::Notice(v(format!("The PC couldn't start a video encoder: {e}"))));
@@ -1461,9 +1490,10 @@ fn remembered_rate(shared: &Shared, peer_id: &str) -> Option<RateState> {
     if at.elapsed() >= Duration::from_secs(24 * 3600) {
         return None;
     }
-    // From longer ago, not below 30%: a connection's last moments are often its worst.
+    r.resize(full_mbps(shared));
+    // From longer ago, not below 30% (or 10 Mbps): a connection's last moments are often its worst.
     if at.elapsed() >= Duration::from_secs(60) {
-        r.rate = r.rate.max(0.3);
+        r.rate = r.rate.max((10.0 / full_mbps(shared)).min(0.3));
     }
     r.clean_seconds = 0;
     if r.rate < 1.0 {
@@ -1473,10 +1503,15 @@ fn remembered_rate(shared: &Shared, peer_id: &str) -> Option<RateState> {
     Some(r)
 }
 
+/// A sent frame's packets: is it a keyframe? (The flags are in every packet's header.)
+fn is_keyframe(packets: &[Vec<u8>]) -> bool {
+    packets.first().is_some_and(|p| p[1] & KEYFRAME_FLAG != 0)
+}
+
 /// Resend packets the viewer says it didn't get, within a budget. On a connection that's suddenly
 /// slow (the viewer's line queuing up), every late frame looks lost; resending them all doubled the
 /// traffic into that queue (2026-11-05: 560 resent packets a second on a 450-a-second stream, then the
-/// connection dropped). So: at most ~30% on top of the stream, and nothing older than 0.6 s.
+/// connection dropped). So: at most ~30% on top of the stream, and nothing older than 0.6 s (or 5 round trips).
 fn resend(shared: &Shared, s: &Session, n: &NackMsg) {
     s.counters.nacks.fetch_add(1, Relaxed);
     let Some(peer) = *s.udp_peer.lock().unwrap() else { return };
@@ -1485,7 +1520,12 @@ fn resend(shared: &Shared, s: &Session, n: &NackMsg) {
         Some(list) => list.iter().map(|&i| i as usize).filter(|&i| i < packets.len()).collect(),
         None => (0..packets.len()).collect(),
     };
-    if now_us().saturating_sub(sent_us) > 600_000 {
+    // Longer for a far-away viewer: its asks take a round trip to get here. A keyframe is never too old: nothing
+    // shows without it, and on a slow line it takes seconds to arrive.
+    let normal_us = s.delay.lock().unwrap().normal().map_or(0, |ms| (ms * 1000.0) as u64);
+    // A few packets always go: they're cheaper than the keyframe the viewer asks for without them.
+    let few = indices.len() <= 8;
+    if !few && !is_keyframe(&packets) && now_us().saturating_sub(sent_us) > (normal_us * 5).clamp(600_000, 2_000_000) {
         s.resends_skipped.fetch_add(indices.len() as u64, Relaxed);
         return;
     }
@@ -1495,12 +1535,12 @@ fn resend(shared: &Shared, s: &Session, n: &NackMsg) {
         let elapsed = b.1.elapsed().as_secs_f64();
         b.0 = (b.0 + elapsed * per_second).min(per_second);
         b.1 = Instant::now();
-        if b.0 < indices.len() as f64 {
+        if !few && b.0 < indices.len() as f64 {
             drop(b);
             s.resends_skipped.fetch_add(indices.len() as u64, Relaxed);
             return;
         }
-        b.0 -= indices.len() as f64;
+        b.0 = (b.0 - indices.len() as f64).max(0.0);
     }
     for &i in &indices {
         let _ = shared.udp.send_to(&packets[i], peer);
@@ -1523,7 +1563,8 @@ fn watchdog(shared: Arc<Shared>) {
             }
             // Frames older than 2 s can't usefully be resent (long enough for a far-away viewer).
             let now = now_us();
-            s.recent.lock().unwrap().retain(|_, (at, _)| now - *at < 2_000_000);
+            // Keyframes stay longer: on a slow line they take seconds to arrive.
+            s.recent.lock().unwrap().retain(|_, (at, packets)| now.saturating_sub(*at) < if is_keyframe(packets) { 6_000_000 } else { 2_000_000 });
         }
         if tick % 4 == 0 && !sessions.is_empty() {
             log_stats(&shared, &sessions);
@@ -1575,7 +1616,7 @@ fn adapt_rate(shared: &Shared, s: &Arc<Session>, packets: u64, resent: u64) {
     let old = r.rate;
     // Not clean while the viewer's line was backing up in the last 3 s.
     let backing_up = s.delay.lock().unwrap().last_cut.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
-    let loss = rate_step(&mut r, packets, resent, backing_up);
+    let loss = rate_step(&mut r, packets, resent, backing_up, lowest_rate(full_mbps(shared)));
     {
         let mut cur = s.rate.lock().unwrap();
         cur.clean_seconds = r.clean_seconds;
@@ -1592,7 +1633,7 @@ fn adapt_rate(shared: &Shared, s: &Arc<Session>, packets: u64, resent: u64) {
 }
 
 /// One second of a viewer's bitrate: its packets and the ones it asked again for. Returns the loss.
-fn rate_step(r: &mut RateState, packets: u64, resent: u64, backing_up: bool) -> f64 {
+fn rate_step(r: &mut RateState, packets: u64, resent: u64, backing_up: bool, lowest: f64) -> f64 {
     let loss = if packets > 0 { resent as f64 / packets as f64 } else { 0.0 };
     // Back off only on loss well above this line's usual. Some lines lose packets whatever we send:
     // a friend in another city (2026-11-05) had a steady ~2%, LEPC (2026-11-21) ~7% at every bitrate
@@ -1601,7 +1642,7 @@ fn rate_step(r: &mut RateState, packets: u64, resent: u64, backing_up: bool) -> 
     let threshold = loss_threshold(r.loss_floor);
     let too_much = resent >= 12 && loss >= threshold;
     if too_much {
-        r.rate = (r.rate * 0.7).max(0.15);
+        r.rate = (r.rate * 0.7).max(lowest);
         r.clean_seconds = 0;
     } else {
         r.clean_seconds = if backing_up { 0 } else { r.clean_seconds + 1 };
@@ -1638,7 +1679,7 @@ fn note_rtt(shared: &Shared, s: &Arc<Session>, rtt: f64) {
         while d.samples.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(30)) {
             d.samples.pop_front();
         }
-        let normal = d.samples.iter().map(|(_, r)| *r).fold(f64::MAX, f64::min);
+        let normal = d.normal().unwrap_or(rtt);
         let queued = rtt - normal;
         // Well above normal: 50 ms more, or double a slow connection's normal.
         let threshold = normal.max(50.0);
@@ -1660,7 +1701,7 @@ fn note_rtt(shared: &Shared, s: &Arc<Session>, rtt: f64) {
     if let Some((severe, normal, rtt)) = cut {
         let mut r = *s.rate.lock().unwrap();
         let old = r.rate;
-        r.rate = (r.rate * if severe { 0.5 } else { 0.75 }).max(0.15);
+        r.rate = (r.rate * if severe { 0.5 } else { 0.75 }).max(lowest_rate(full_mbps(shared)));
         r.clean_seconds = 0;
         *s.rate.lock().unwrap() = r;
         // Already at the lowest: nothing changes, so nothing to say (it doesn't climb for 3 s either way).
@@ -1670,10 +1711,21 @@ fn note_rtt(shared: &Shared, s: &Arc<Session>, rtt: f64) {
     }
 }
 
+/// The bitrate at full quality.
+fn full_mbps(shared: &Shared) -> f64 {
+    let (w, h) = *shared.size.lock().unwrap();
+    shared.cfg.bitrate_mbps.unwrap_or_else(|| default_bitrate_mbps(w, h)) as f64
+}
+
+/// As low as the bitrate goes: 15%, but never more than 3 Mbps. (15% of a 4K screen's 80 Mbps is 12 Mbps, more
+/// than many lines across the world carry, and there was nowhere further down to go.)
+fn lowest_rate(full: f64) -> f64 {
+    (3.0 / full.max(1.0)).min(0.15)
+}
+
 fn set_rate(shared: &Shared, s: &Arc<Session>, rate: f64, why: &str) {
     s.rate.lock().unwrap().rate = rate;
-    let (w, h) = *shared.size.lock().unwrap();
-    let full = shared.cfg.bitrate_mbps.unwrap_or_else(|| default_bitrate_mbps(w, h)) as f64;
+    let full = full_mbps(shared);
     let mbps = (full * rate).max(3.0);
     s.pace.store(pace_for(mbps), Relaxed);
     let _ = shared.video.send(VideoCommand::Bitrate(s.id, (mbps * 1000.0) as u32));
@@ -1694,7 +1746,7 @@ mod tests {
             let packets = (3000.0 * r.rate) as u64;
             let resent = packets * (5 + i % 5) / 100; // 5-9%
             let before = r.rate;
-            rate_step(&mut r, packets, resent, false);
+            rate_step(&mut r, packets, resent, false, 0.15);
             // (The first seconds cut while it learns what's usual.)
             cuts += (i >= 20 && r.rate < before) as u32;
         }
@@ -1705,12 +1757,41 @@ mod tests {
         // Then we send too much: a third lost, for a while. It comes down, and stays down.
         for _ in 0..60 {
             let packets = (3000.0 * r.rate) as u64;
-            rate_step(&mut r, packets, packets / 3, false);
+            rate_step(&mut r, packets, packets / 3, false, 0.15);
         }
         assert!(r.rate <= 0.16, "rate {}", r.rate);
         assert!(r.loss_floor < 0.09, "congestion taught it {}", r.loss_floor);
         // A clean line keeps the old 5%.
         assert_eq!(loss_threshold(0.0), 0.05);
+    }
+
+    /// A line that carries 4 Mbps of a 4K screen's 80: the bitrate gets down to what fits.
+    #[test]
+    fn a_4k_screen_fits_a_slow_line() {
+        assert_eq!(lowest_rate(13.0), 0.15);
+        let lowest = lowest_rate(80.0);
+        assert_eq!(lowest * 80.0, 3.0);
+        let mut r = RateState { rate: 15.0 / 80.0, ..Default::default() };
+        for _ in 0..20 {
+            let sent = 80.0 * r.rate;
+            let lost = ((sent - 4.0) / sent).max(0.0);
+            let packets = (sent * 104.0) as u64;
+            rate_step(&mut r, packets, (packets as f64 * lost) as u64, false, lowest);
+            assert!(r.rate * 80.0 < 19.0);
+        }
+        assert!(r.rate * 80.0 < 8.0, "{} Mbps", r.rate * 80.0);
+    }
+
+    #[test]
+    fn another_screen_size_keeps_what_the_line_carries() {
+        let mut r = RateState { rate: 0.5, ..Default::default() };
+        r.resize(30.0);
+        r.resize(80.0);
+        assert!((r.rate * 80.0 - 15.0).abs() < 0.001, "{}", r.rate);
+        let mut full = RateState { rate: 1.0, ..Default::default() };
+        full.resize(30.0);
+        full.resize(80.0);
+        assert_eq!(full.rate, 1.0);
     }
 
     #[test]

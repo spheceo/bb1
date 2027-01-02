@@ -342,10 +342,28 @@ final class SoundCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
 final class SyntheticSource: FrameSource {
     private let queue: DispatchQueue
     private let fps: Int
-    private let width = 1920, height = 1080
+    private static let is4K = ProcessInfo.processInfo.environment["BB1_SYNTHETIC_DETAIL"] == "4k"
+    private let width = is4K ? 3840 : 1920, height = is4K ? 2160 : 1080
     private var timer: DispatchSourceTimer?
     private var pool: CVPixelBufferPool?
     private var frameNumber = 0
+    /// `BB1_SYNTHETIC_DETAIL`: a page full of text-like lines that scrolls one second in four, so frames are as big as a
+    /// real screen's (the plain pattern compresses to almost nothing). Two screens high. "4k": a 4K screen.
+    private lazy var page: [UInt8]? = {
+        guard ProcessInfo.processInfo.environment["BB1_SYNTHETIC_DETAIL"] != nil else { return nil }
+        var page = [UInt8](repeating: 0, count: width * height * 2)
+        var seed: UInt32 = 1
+        for y in stride(from: 0, to: height * 2, by: 3) {
+            for x in stride(from: 0, to: width, by: 3) {
+                seed = seed &* 1_664_525 &+ 1_013_904_223
+                let text = y % 30 < 18 && x % 960 < 780
+                let shade: UInt8 = text && seed >> 24 < 110 ? 50 : 230
+                for dy in 0..<3 { for dx in 0..<3 { page[(y + dy) * width + x + dx] = shade } }
+            }
+        }
+        return page
+    }()
+    private var scrolled = 0
     var onAudio: ((CMSampleBuffer) -> Void)?
 
     init(queue: DispatchQueue, fps: Int) {
@@ -395,12 +413,20 @@ final class SyntheticSource: FrameSource {
         let yBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0)!.assumingMemoryBound(to: UInt8.self)
         let yStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
         let boxX = (frameNumber * 12) % (width - 200)
-        for y in 0..<height {
-            let row = yBase + y * yStride
-            memset(row, Int32(16 + (y * 200 / height)), width)
-            if y >= 400 && y < 600 { memset(row + boxX, 235, 200) }
-            // thin vertical lines to make blur visible
-            if y < 100 { for x in stride(from: 0, to: width, by: 4) { row[x] = 235 } }
+        if let page {
+            if frameNumber / fps % 4 == 3 { scrolled = (scrolled + 6) % height }
+            page.withUnsafeBufferPointer { p in
+                for y in 0..<height { memcpy(yBase + y * yStride, p.baseAddress! + (y + scrolled) * width, width) }
+            }
+            for y in 400..<440 { memset(yBase + y * yStride + boxX, 235, 200) }
+        } else {
+            for y in 0..<height {
+                let row = yBase + y * yStride
+                memset(row, Int32(16 + (y * 200 / height)), width)
+                if y >= 400 && y < 600 { memset(row + boxX, 235, 200) }
+                // thin vertical lines to make blur visible
+                if y < 100 { for x in stride(from: 0, to: width, by: 4) { row[x] = 235 } }
+            }
         }
         let uvBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 1)!
         let uvStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)

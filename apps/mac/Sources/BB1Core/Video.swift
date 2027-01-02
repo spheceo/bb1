@@ -132,6 +132,13 @@ public final class Reassembler {
         var received: Int
         var firstUs: UInt64
         var lastPacketUs: UInt64
+        /// One past the last packet here, and what that was at `markUs`. Packets come in order, give or take, so
+        /// what's missing before the mark is lost; what's missing at the end may just not have been sent yet.
+        var end = 0
+        var mark = 0
+        var markUs: UInt64
+        /// Packets before this have been asked for.
+        var askedTo = 0
         var nacks = 0
         var lastNackUs: UInt64 = 0
     }
@@ -161,6 +168,21 @@ public final class Reassembler {
 
     public init() {}
 
+    /// How long a frame may go quiet with packets missing before they're asked for again. Packets from far away
+    /// arrive less evenly: with 3 ms everywhere, a viewer 300 ms away asked for packets that were still coming,
+    /// which doubled the traffic and looked like loss to the host.
+    public static func patienceUs(rttUs: Double) -> UInt64 { UInt64(min(40_000, max(3_000, rttUs / 8))) }
+
+    /// The oldest keyframe that's partly here and still had a packet in the last `withinUs`.
+    public func arrivingKeyframe(nowUs: UInt64, withinUs: UInt64) -> UInt32? {
+        partials.filter { $0.value.header.isKeyframe && nowUs &- $0.value.lastPacketUs <= withinUs }.keys.min()
+    }
+
+    /// Part of this frame is here, and something of it came in the last `withinUs`.
+    public func isArriving(_ frameId: UInt32, nowUs: UInt64, withinUs: UInt64) -> Bool {
+        partials[frameId].map { nowUs &- $0.lastPacketUs <= withinUs } ?? false
+    }
+
     public func reset() {
         partials.removeAll()
         unseen.removeAll()
@@ -181,14 +203,15 @@ public final class Reassembler {
             }
         }
         if highestSeen == nil || h.frameId > highestSeen! { highestSeen = h.frameId }
-        let wasUnseen = unseen.removeValue(forKey: h.frameId) != nil
+        let wasUnseen = unseen.removeValue(forKey: h.frameId)
 
         var p = partials[h.frameId] ?? Partial(header: h, chunks: Array(repeating: nil, count: Int(h.count)),
-                                               received: 0, firstUs: nowUs, lastPacketUs: nowUs)
-        if wasUnseen { p.nacks = max(p.nacks, 1) }
+                                               received: 0, firstUs: nowUs, lastPacketUs: nowUs, markUs: nowUs)
+        if let u = wasUnseen { p.nacks = max(p.nacks, u.nacks); p.lastNackUs = max(p.lastNackUs, u.lastNackUs) }
         guard p.chunks.count == Int(h.count), p.chunks[Int(h.index)] == nil else { return nil }
         p.chunks[Int(h.index)] = datagram.dropFirst(VideoPacketHeader.size)
         p.received += 1
+        p.end = max(p.end, Int(h.index) + 1)
         p.lastPacketUs = nowUs
         guard p.received == p.chunks.count else {
             partials[h.frameId] = p
@@ -203,19 +226,39 @@ public final class Reassembler {
                      sealed: sealed, firstPacketUs: p.firstUs, wasRetransmitted: p.nacks > 0)
     }
 
-    /// What to ask the host to resend: frames that went quiet with packets missing, and frames we never saw.
-    /// Each item is asked for at most `maxTries` times, `retryUs` apart.
+    /// What to ask the host to resend: packets others have overtaken by more than `quietUs`, the rest of frames that
+    /// went quiet, and frames we never saw. The end of the newest frame gets 30 ms at least: the host sends big
+    /// frames a few packets at a time. Each item is asked for at most `maxTries` times, `retryUs` apart.
     public func requests(nowUs: UInt64, quietUs: UInt64, retryUs: UInt64, maxTries: Int) -> [Request] {
         var out: [Request] = []
-        for (id, var p) in partials where nowUs &- p.lastPacketUs > quietUs && p.nacks < maxTries
-            && (p.nacks == 0 || nowUs &- p.lastNackUs > retryUs) {
-            let missing = p.chunks.indices.filter { p.chunks[$0] == nil }.map { UInt16($0) }
-            p.nacks += 1
-            p.lastNackUs = nowUs
+        for (id, var p) in partials where p.nacks < maxTries {
+            let quiet = nowUs &- p.lastPacketUs
+            let over = quiet > (highestSeen.map { $0 > id } ?? false ? quietUs : max(30_000, quietUs * 2))
+            var range = p.askedTo..<p.askedTo
+            if over && p.nacks > 0 && nowUs &- p.lastNackUs > retryUs {
+                range = 0..<p.chunks.count
+            } else if over {
+                range = p.askedTo..<p.chunks.count
+            } else if quiet > quietUs {
+                range = p.askedTo..<max(p.askedTo, p.end)
+            } else if nowUs &- p.markUs > quietUs {
+                range = p.askedTo..<max(p.askedTo, p.mark)
+                p.mark = p.end
+                p.markUs = nowUs
+            }
+            p.askedTo = range.upperBound
+            let missing = range.filter { p.chunks[$0] == nil }.map { UInt16($0) }
+            if !missing.isEmpty {
+                // (Holes found while the rest is still coming are all one try.)
+                p.nacks = over ? p.nacks + 1 : max(p.nacks, 1)
+                p.lastNackUs = nowUs
+                out.append(Request(frameId: id, indices: missing))
+            }
             partials[id] = p
-            out.append(Request(frameId: id, indices: missing))
         }
-        for (id, var u) in unseen where u.nacks < maxTries && (u.nacks == 0 || nowUs &- u.lastNackUs > retryUs) {
+        // (Waits `quietUs` too: the frame may only have been overtaken.)
+        for (id, var u) in unseen where u.nacks < maxTries && nowUs &- u.sinceUs > quietUs
+            && (u.nacks == 0 || nowUs &- u.lastNackUs > retryUs) {
             u.nacks += 1
             u.lastNackUs = nowUs
             unseen[id] = u
@@ -224,10 +267,12 @@ public final class Reassembler {
         return out
     }
 
-    /// Drops frames that have been incomplete for too long. Returns how many were dropped.
+    /// Drops frames nothing has arrived of for too long. (Counted from their last packet, not their first: on a
+    /// slow line a big keyframe takes seconds to arrive, and dropping it halfway meant starting another.)
+    /// Returns how many were dropped.
     @discardableResult
     public func expire(nowUs: UInt64, maxAgeUs: UInt64) -> Int {
-        let old = partials.filter { nowUs &- $0.value.firstUs > maxAgeUs }.map(\.key)
+        let old = partials.filter { nowUs &- $0.value.lastPacketUs > maxAgeUs }.map(\.key)
         for id in old { partials[id] = nil }
         unseen = unseen.filter { nowUs &- $0.value.sinceUs <= maxAgeUs }
         droppedIncomplete += UInt64(old.count)

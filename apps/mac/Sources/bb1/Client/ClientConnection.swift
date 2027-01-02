@@ -16,6 +16,8 @@ struct ClientTarget {
 
 struct ClientCounters {
     var received: UInt64 = 0
+    /// Video packets, of finished frames or not.
+    var videoPackets: UInt64 = 0
     /// Frames handed to the decoder (received minus the ones skipped while waiting for a keyframe).
     var accepted: UInt64 = 0
     var displayed: UInt64 = 0
@@ -147,7 +149,7 @@ final class ClientConnection {
     private let clockOffsetUs = Locked<Int64?>(nil)
     private let latencySamples = Locked<[Double]>([])
 
-    private struct Sample { var us: UInt64; var sent: UInt64; var received: UInt64; var accepted: UInt64; var decoded: UInt64; var displayed: UInt64 }
+    private struct Sample { var us: UInt64; var sent: UInt64; var packets: UInt64; var accepted: UInt64; var decoded: UInt64; var displayed: UInt64 }
     private var history: [Sample] = []
     private var udpResetUs: UInt64 = 0
     private var lastPathCheckUs: UInt64 = 0
@@ -159,7 +161,8 @@ final class ClientConnection {
     private var statsBaseline = ClientCounters()
     private let resources = ResourceUsage()
 
-    // Frames that arrived after a gap, waiting for the missing one to be resent.
+    // Frames that arrived after a gap, waiting for the missing one to be resent, or for a keyframe that's
+    // still arriving.
     private var pending: [UInt32: Reassembler.Frame] = [:]
     private var gapSinceUs: UInt64 = 0
     private var supportsV2: Bool { (control?.peerVersion ?? 1) >= 2 }
@@ -525,9 +528,16 @@ final class ClientConnection {
         let now = Clock.nowUs()
         // One request per round trip at most: asking again before the keyframe could arrive just adds big frames.
         guard now - lastKeyframeRequestUs > max(200_000, UInt64(rttUs * 1.2)) else { return }
+        // One is already on its way in: a second would only slow it down.
+        if arrivingKeyframe(now) != nil { return }
         lastKeyframeRequestUs = now
         counters.with { $0.keyframeRequests += 1 }
         control?.send(.requestKeyframe(reason: reason))
+    }
+
+    /// The keyframe that's partly here, with the rest still coming (or asked for again: that takes a round trip).
+    private func arrivingKeyframe(_ now: UInt64) -> UInt32? {
+        reassembler.arrivingKeyframe(nowUs: now, withinUs: max(300_000, UInt64(rttUs * 2) + 100_000))
     }
 
     // MARK: Microphone
@@ -655,6 +665,7 @@ final class ClientConnection {
             if let keys, let (seq, _, pcm) = AudioPacket.open(data, key: keys.video) { audio.receive(seq: seq, pcm: pcm) }
             return
         }
+        counters.with { $0.videoPackets += 1 }
         let frame = reassembler.add(data, nowUs: Clock.nowUs())
         if let frame {
             counters.with { $0.received += 1 }
@@ -677,6 +688,9 @@ final class ClientConnection {
             return
         }
         if waitingForKeyframe {
+            // Keep it. If the keyframe needs a packet resent, the frames after it get here first; without them
+            // the picture stopped again right after the keyframe, and far away that went round and round.
+            hold(frame)
             requestKeyframe("waiting for keyframe")
             return
         }
@@ -684,12 +698,19 @@ final class ClientConnection {
             deliver(frame)
             drainPending()
         } else if frame.epoch != currentEpoch {
+            hold(frame)
             giveUpOnGap("frame from a restarted encoder")
         } else {
             pending[frame.frameId] = frame
             if gapSinceUs == 0 { gapSinceUs = Clock.nowUs() }
             if !supportsV2 { giveUpOnGap("lost frame") } // an old host can't resend
         }
+    }
+
+    /// Keeps a frame for after the keyframe (the newest 600: ten seconds' worth).
+    private func hold(_ frame: Reassembler.Frame) {
+        pending[frame.frameId] = frame
+        if pending.count > 600, let oldest = pending.keys.min() { pending[oldest] = nil }
     }
 
     private func drainPending() {
@@ -703,12 +724,12 @@ final class ClientConnection {
         gapSinceUs = pending.isEmpty ? 0 : Clock.nowUs()
     }
 
-    /// The missing frame isn't coming: start over from a keyframe.
+    /// The missing frame isn't coming: start over from a keyframe. Frames already here stay: that keyframe may be
+    /// among the ones still arriving, and then they follow it.
     private func giveUpOnGap(_ reason: String) {
         let firstPending = pending.keys.min() ?? (lastFrameId &+ 2)
         let missing = firstPending > lastFrameId ? UInt64(firstPending - lastFrameId - 1) : 1
         counters.with { $0.lostFrames += max(missing, 1) }
-        pending.removeAll()
         gapSinceUs = 0
         waitingForKeyframe = true
         requestKeyframe(reason)
@@ -754,12 +775,16 @@ final class ClientConnection {
     private func askForResends() {
         guard keys != nil, supportsV2 else { return }
         let now = Clock.nowUs()
-        let retry = UInt64(max(rttUs * 1.5, 8_000))
-        for r in reassembler.requests(nowUs: now, quietUs: 3_000, retryUs: retry, maxTries: 4) where r.frameId > lastFrameId {
+        let retry = UInt64(max(rttUs * 1.2, 8_000))
+        // Nothing before the keyframe we're waiting for is worth a resend any more.
+        if waitingForKeyframe, let keyframe = arrivingKeyframe(now), keyframe > reassembler.floor &+ 1 { reassembler.floor = keyframe - 1 }
+        for r in reassembler.requests(nowUs: now, quietUs: Reassembler.patienceUs(rttUs: rttUs), retryUs: retry, maxTries: 4) where r.frameId > lastFrameId {
             counters.with { $0.nacksSent += 1 }
             control?.send(.nack(NackMsg(frameId: r.frameId, indices: r.indices)))
         }
-        if gapSinceUs > 0, now - gapSinceUs > max(80_000, UInt64(rttUs * 4)) {
+        // A big frame may still be coming in, in parts. Starting over from a keyframe (bigger still) takes longer.
+        if gapSinceUs > 0, now - gapSinceUs > max(80_000, UInt64(rttUs * 5)), // (time for the fourth try)
+           now - gapSinceUs > UInt64(rttUs * 8) || !reassembler.isArriving(lastFrameId &+ 1, nowUs: now, withinUs: UInt64(rttUs * 2)) {
             giveUpOnGap("lost frame (resend didn't arrive in time)")
         }
     }
@@ -797,7 +822,7 @@ final class ClientConnection {
         sentHistory.append((now, p.sent))
         sentHistory.removeAll { now - $0.us > 30_000_000 }
         let c = counters.get
-        history.append(Sample(us: now, sent: p.sent, received: c.received, accepted: c.accepted,
+        history.append(Sample(us: now, sent: p.sent, packets: c.videoPackets, accepted: c.accepted,
                               decoded: decoder.decoded.get, displayed: c.displayed))
         history.removeAll { now - $0.us > 3_000_000 }
     }
@@ -812,8 +837,10 @@ final class ClientConnection {
             return
         }
         if now - lastPathCheckUs > 15_000_000 { lastPathCheckUs = now; checkPath() }
-        if now - lastPongUs > 2_000_000 {
-            scheduleReconnect("no heartbeat from the host for 2 s")
+        // A far-away line can stall for 2-3 s and come back; reconnecting then only makes it worse.
+        let patience: UInt64 = rttUs > 50_000 ? 4 : 2
+        if now - lastPongUs > patience * 1_000_000 {
+            scheduleReconnect("no heartbeat from the host for \(patience) s")
             return
         }
         // Give a resend time to arrive from far away too (same limit as giving up on a gap).
@@ -827,12 +854,17 @@ final class ClientConnection {
               let past = history.last(where: { latest.us - $0.us >= 900_000 }),
               latest.us - past.us < 2_000_000 else { return }
         let sent = latest.sent &- past.sent
-        let received = latest.received &- past.received
-        let accepted = latest.accepted &- past.accepted
+        let arrived = latest.packets &- past.packets
+        // Counted up to a moment ago: after a big frame, the ones held up behind it arrive all at once, and the decoder
+        // needs a moment for them.
+        let before = history.last(where: { latest.us - $0.us >= 400_000 }) ?? past
+        let accepted = before.accepted &- past.accepted
         let decoded = latest.decoded &- past.decoded
+        let wereDecoded = before.decoded &- past.decoded
         let displayed = latest.displayed &- past.displayed
 
-        if sent >= 3 && received == 0 {
+        // Packets, not whole frames: on a slow line a big frame takes a while, and that's no reason to start over.
+        if sent >= 3 && arrived == 0 {
             if udpResetUs == 0 || now - udpResetUs > 6_000_000 {
                 Log.info("client: host sent \(sent) frames but none arrived; reopening the video path")
                 counters.with { $0.videoPathResets += 1 }
@@ -853,8 +885,8 @@ final class ClientConnection {
             decoder.reset()
             waitingForKeyframe = true
             requestKeyframe("decoder stalled")
-        } else if decoded >= 3 && displayed == 0 && now - displayResetUs > 2_000_000 {
-            Log.info("client: \(decoded) frames decoded but none shown; resetting the display")
+        } else if wereDecoded >= 3 && displayed == 0 && now - displayResetUs > 2_000_000 {
+            Log.info("client: \(wereDecoded) frames decoded but none shown; resetting the display")
             counters.with { $0.displayResets += 1 }
             displayResetUs = now
             onDisplayStall?()

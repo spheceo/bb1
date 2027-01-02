@@ -74,10 +74,15 @@ final class StreamPipeline {
     private var epoch: UInt16 = 0
     private var lastBuffer: CVPixelBuffer?
     private var forceKeyframe = true
-    /// The share of the full bitrate the network carries right now (0.15…1, set by the host).
-    private var bitrateScale = 1.0
+    /// What the network carries right now, in Mbps (set by the host). nil: full quality.
+    private var bitrateLimit: Int?
     private var lastKeyframeRequestUs: UInt64 = 0
     private var refreshWork: DispatchWorkItem?
+    /// A client's line is still busy with the frames it has (any thread). New ones are skipped until it isn't: fewer
+    /// frames a second, instead of frames that arrive later and later.
+    var isBehind: (() -> Bool)?
+    /// When the newest frame was captured, if it was skipped.
+    private var skippedUs: UInt64?
     // Fault injection (debug menu / signals), to prove each recovery path works.
     private var faultFreezeCapture = false
     private var faultEncoderStalled = Locked(false)
@@ -248,6 +253,7 @@ final class StreamPipeline {
         source?.stop()
         source = nil
         lastBuffer = nil
+        skippedUs = nil
         forceKeyframe = true
         if dropEncoder {
             encoder?.invalidate()
@@ -261,6 +267,7 @@ final class StreamPipeline {
 
     private func startCapture() {
         generation += 1
+        skippedUs = nil
         let gen = generation
         let source: FrameSource = settings.synthetic
             ? SyntheticSource(queue: queue, fps: settings.fps)
@@ -364,14 +371,14 @@ final class StreamPipeline {
 
     private func bitrate(width: Int, height: Int) -> Int {
         let full = settings.bitrateMbps ?? StreamPipeline.defaultBitrate(width: width, height: height)
-        return max(3, Int((Double(full) * bitrateScale).rounded()))
+        return min(full, bitrateLimit ?? full)
     }
 
     /// Send less (or more again) to match what the network carries. Takes effect on the next frame.
-    func setBitrateScale(_ scale: Double) {
+    func setBitrateLimit(_ mbps: Int?) {
         queue.async {
-            guard scale != self.bitrateScale else { return }
-            self.bitrateScale = scale
+            guard mbps != self.bitrateLimit else { return }
+            self.bitrateLimit = mbps
             guard let encoder = self.encoder else { return }
             encoder.setBitrate(self.bitrate(width: encoder.width, height: encoder.height))
         }
@@ -389,8 +396,26 @@ final class StreamPipeline {
             $0.lastCaptureUs = Clock.nowUs()
         }
         lastBuffer = buffer
+        if isBehind?() == true {
+            if skippedUs == nil { catchUp() }
+            skippedUs = captureUs
+            return
+        }
+        skippedUs = nil
         encode(buffer, captureUs: captureUs, refresh: false)
         scheduleRefresh()
+    }
+
+    /// Send the newest skipped frame as soon as there's room (the screen may not change again).
+    private func catchUp() {
+        let gen = generation
+        queue.asyncAfter(deadline: .now() + 0.01) { [weak self] in
+            guard let self, gen == self.generation, let captureUs = self.skippedUs, let buffer = self.lastBuffer else { return }
+            if self.isBehind?() == true { self.catchUp(); return }
+            self.skippedUs = nil
+            self.encode(buffer, captureUs: captureUs, refresh: false)
+            self.scheduleRefresh()
+        }
     }
 
     /// When the screen stops changing, re-encode the last frame twice so static text sharpens up.
@@ -400,6 +425,7 @@ final class StreamPipeline {
         func refresh(after delay: Double, remaining: Int) {
             let work = DispatchWorkItem { [weak self] in
                 guard let self, gen == self.generation, let buffer = self.lastBuffer else { return }
+                if self.isBehind?() == true { refresh(after: 0.05, remaining: remaining); return }
                 self.encode(buffer, captureUs: Clock.nowUs(), refresh: true)
                 if remaining > 1 { refresh(after: 0.25, remaining: remaining - 1) }
             }

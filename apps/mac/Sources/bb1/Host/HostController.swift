@@ -95,23 +95,55 @@ final class HostSession {
     private var nextFrameId: UInt32 = 1
     private let paceBytesPerSecond: Double
     /// Share of full quality the network carries right now (host queue; see HostController.adaptRate).
-    var rate = 1.0
-    var cleanSeconds = 0
+    var line = LineRate()
+    var rate: Double { line.rate }
+    /// The client's round trips, from its pings (host queue).
+    var delay = LineDelay()
+    /// Farther than a home network or a nearby town (host queue): bursts get lost on the way.
+    var isFar = false { didSet { twice.with { $0 = isFar } } }
+    /// Small frames and resends go twice (any thread; see `echo`).
+    private let twice = Locked(false)
     /// Burst limit for big frames (bytes/s). Full speed normally. On a constrained path (a relay, loss) a few
-    /// times the bitrate, in small steps: a Tailscale relay drops whatever doesn't fit its short queue.
+    /// times the bitrate. Far away hardly more than the bitrate: whatever doesn't fit the slowest part of the way
+    /// is dropped there, and costs a round trip to send again.
     private let pace: Locked<Double>
     func setRate(_ rate: Double, bitrateMbps: Int) {
-        self.rate = rate
-        let constrained = min(paceBytesPerSecond, Double(max(12, bitrateMbps * 3)) * 125_000)
-        pace.with { $0 = rate >= 1 ? paceBytesPerSecond : constrained }
+        line.rate = rate
+        soundTwice.with { $0 = rate >= 1 || bitrateMbps >= 8 }
+        let mbps: Double = isFar ? max(4, Double(bitrateMbps) * 1.3) : rate >= 1 ? .infinity : Double(max(12, bitrateMbps * 3))
+        pace.with { $0 = min(paceBytesPerSecond, mbps * 125_000) }
     }
+    /// Bytes waiting for their turn on the line, and sound sent since the last video (it uses the line too).
+    private let queuedBytes = Locked(0)
+    private let soundBytes = Locked(0)
+    /// When the line is done with what it was given (sendQueue only).
+    private var lineFreeUs: UInt64 = 0
+    /// Over 0.1 s of frames waiting: another one now would only arrive later. Any thread.
+    var isBehind: Bool {
+        let bytesPerSecond = pace.get
+        let behind = bytesPerSecond < paceBytesPerSecond && Double(queuedBytes.get) > bytesPerSecond * 0.1
+        if behind { wasBehind.with { $0 = true } }
+        return behind
+    }
+    /// It was behind since the last stats line: there's more to send than we dare.
+    let wasBehind = Locked(false)
+    /// When the bitrate last came down (host queue).
+    var cutUs: UInt64 = 0
+    /// Losses and delays have had time to reflect the last cut (they take a round trip and a bit to get here).
+    var isSettled: Bool { Clock.nowUs() - cutUs > 500_000 + UInt64((delay.normalMs ?? 0) * 3_000) }
     var dropPercent = 0.0
     let sent = Locked<UInt64>(0)
     let sentBytes = Locked<UInt64>(0)
     let nacks = Locked<UInt64>(0)
     let resentPackets = Locked<UInt64>(0)
     /// Recently sent packets, so lost ones can be resent (sendQueue only).
-    private var recent: [UInt32: (us: UInt64, packets: [Data])] = [:]
+    private var recent: [UInt32: (us: UInt64, isKeyframe: Bool, packets: [Data])] = [:]
+    /// Resends not sent: for a frame too old to help.
+    let resendsSkipped = Locked<UInt64>(0)
+    /// Keyframes waiting to be sent, and when the last one went out.
+    private let keyframes = Locked((waiting: 0, sentUs: UInt64(0)))
+    /// Sound goes out twice (see `sendAudio`), except on a slow line: each copy is ~1.5 Mbps.
+    private let soundTwice = Locked(true)
     var supportsV2: Bool { control.peerVersion >= 2 }
     /// The client asked for sound (version 3+ clients only).
     let audioEnabled = Locked(false)
@@ -135,7 +167,9 @@ final class HostSession {
         }
         guard let packet = AudioPacket.make(seq: audioSeq, captureUs: captureUs, pcm: pcm, key: keys.video) else { return }
         connection.send(content: packet, completion: .idempotent)
+        soundBytes.with { $0 += packet.count * (soundTwice.get ? 2 : 1) }
         // Send each packet a second time, two packets (10 ms) later: one lost packet no longer means a gap.
+        guard soundTwice.get else { recentAudio.removeAll(); audioPackets.with { $0 += 1 }; return }
         recentAudio.append(packet)
         if recentAudio.count > 2 { connection.send(content: recentAudio.removeFirst(), completion: .idempotent) }
         audioPackets.with { $0 += 1 }
@@ -168,8 +202,20 @@ final class HostSession {
         }
     }
 
+    /// A keyframe the client can't have seen yet: another one now would only get in its way.
+    var keyframeOnItsWay: Bool {
+        let k = keyframes.get
+        return k.waiting > 0 || (k.sentUs > 0 && Clock.nowUs() - k.sentUs < UInt64((delay.normalMs ?? 0) * 1000))
+    }
+
     func send(_ frame: EncodedFrame) {
+        if frame.isKeyframe { keyframes.with { $0.waiting += 1 } }
+        queuedBytes.with { $0 += frame.payload.count }
         sendQueue.async { [self] in
+            defer {
+                if frame.isKeyframe { keyframes.with { $0.waiting -= 1 } }
+                queuedBytes.with { $0 -= frame.payload.count }
+            }
             guard let connection = udp.get else { return }
             let frameId = nextFrameId
             nextFrameId &+= 1
@@ -181,44 +227,78 @@ final class HostSession {
             let packets = Packetizer.packets(sealed: sealed, flags: flags, epoch: frame.epoch, frameId: frameId, captureUs: frame.captureUs)
 
             let now = Clock.nowUs()
-            recent[frameId] = (now, packets)
+            recent[frameId] = (now, frame.isKeyframe, packets)
             // Long enough for a resend to a Mac on the other side of the world (RTT 300+ ms, a few tries).
-            recent = recent.filter { now - $0.value.us < 2_000_000 }
+            // Keyframes longer: nothing shows without them, and on a slow line they take seconds to arrive.
+            recent = recent.filter { now - $0.value.us < ($0.value.isKeyframe ? 6_000_000 : 2_000_000) }
 
-            // Bigger frames (keyframes, fast motion) are paced so a Wi-Fi hop or a relay doesn't drop the burst.
-            let paceBytesPerSecond = self.pace.get
-            let constrained = paceBytesPerSecond < self.paceBytesPerSecond
-            let pace = packets.count > (constrained ? 4 : 16)
-            let step = constrained ? 8 : 32
-            let start = Clock.nowUs()
-            var bytes = 0
-            for (i, packet) in packets.enumerated() {
-                if dropPercent > 0, Double.random(in: 0..<100) < dropPercent { continue }
-                connection.send(content: packet, completion: .idempotent)
-                bytes += packet.count
-                if pace, i % step == step - 1 {
-                    let targetUs = UInt64(Double(bytes) / paceBytesPerSecond * 1_000_000)
-                    let elapsed = Clock.nowUs() - start
-                    if targetUs > elapsed { usleep(useconds_t(targetUs - elapsed)) }
-                }
-            }
+            let bytes = transmit(packets, over: connection, dropping: dropPercent)
+            echo(packets, over: connection)
+            let done = Clock.nowUs()
+            recent[frameId]?.us = done // a big one takes a while
+            if frame.isKeyframe { keyframes.with { $0.sentUs = done } }
             sent.with { $0 += 1 }
             sentBytes.with { $0 += UInt64(bytes) }
         }
     }
 
-    /// Resend packets the client says it didn't get.
-    func resend(_ n: NackMsg) {
+    /// Far away a lost packet stops the picture for a whole round trip, so what's small goes a second time, a moment
+    /// later, like sound does (sendQueue only). Small: 60 a second would take a quarter of the line.
+    private func echo(_ packets: [Data], over connection: NWConnection) {
+        guard twice.get, Double(packets.reduce(0) { $0 + $1.count }) < pace.get / 240 else { return }
+        sendQueue.asyncAfter(deadline: .now() + 0.02) { [self] in
+            guard udp.get === connection else { return }
+            _ = transmit(packets, over: connection)
+        }
+    }
+
+    /// Bigger frames (keyframes, fast motion) are paced so a Wi-Fi hop or a relay doesn't drop the burst
+    /// (sendQueue only). Returns the bytes sent.
+    private func transmit(_ packets: [Data], over connection: NWConnection, dropping dropPercent: Double = 0) -> Int {
+        let bytesPerSecond = pace.get
+        // On a constrained path everything takes its turn, small frames and resends too, a few packets at a time:
+        // no bursts, and no silences long enough for the client to think the rest was lost.
+        let constrained = bytesPerSecond < paceBytesPerSecond
+        let start = Clock.nowUs()
+        var bytes = 0
+        for (i, packet) in packets.enumerated() {
+            if dropPercent > 0, Double.random(in: 0..<100) < dropPercent { continue }
+            connection.send(content: packet, completion: .idempotent)
+            bytes += packet.count
+            if constrained {
+                let sound = soundBytes.with { n -> Int in defer { n = 0 }; return n }
+                let now = Clock.nowUs()
+                lineFreeUs = max(lineFreeUs, now - 15_000) + // (a sleep that ran over is made up for)
+                    UInt64(Double(packet.count + sound) / bytesPerSecond * 1_000_000)
+                if lineFreeUs > now + 2_000 { usleep(useconds_t(lineFreeUs - now)) }
+            } else if packets.count > 16, i % 32 == 31 {
+                let targetUs = UInt64(Double(bytes) / bytesPerSecond * 1_000_000)
+                let elapsed = Clock.nowUs() - start
+                if targetUs > elapsed { usleep(useconds_t(targetUs - elapsed)) }
+            }
+        }
+        return bytes
+    }
+
+    /// Resend packets the client says it didn't get. Older frames than `lateUs` only if it's a few packets: on a line
+    /// that's backing up every late frame looks lost, and sending them all again doubles the traffic into that queue.
+    /// But a few packets are always cheaper than the keyframe the client asks for without them.
+    func resend(_ n: NackMsg, lateUs: UInt64) {
         sendQueue.async { [self] in
             nacks.with { $0 += 1 }
             guard let connection = udp.get, let entry = recent[n.frameId] else { return }
-            let indices = n.indices.map { $0.map(Int.init) } ?? Array(entry.packets.indices)
-            var count: UInt64 = 0
-            for i in indices where i < entry.packets.count {
-                connection.send(content: entry.packets[i], completion: .idempotent)
-                count += 1
+            let indices = (n.indices.map { $0.map(Int.init) } ?? Array(entry.packets.indices)).filter { $0 < entry.packets.count }
+            guard entry.isKeyframe || indices.count <= 8 || Clock.nowUs() - entry.us <= lateUs else {
+                resendsSkipped.with { $0 += UInt64(indices.count) }
+                return
             }
-            resentPackets.with { $0 += count }
+            let bytes = indices.count * BB1.maxDatagram
+            queuedBytes.with { $0 += bytes }
+            let packets = indices.map { entry.packets[$0] }
+            _ = transmit(packets, over: connection)
+            echo(packets, over: connection)
+            queuedBytes.with { $0 -= bytes }
+            resentPackets.with { $0 += UInt64(indices.count) }
         }
     }
 
@@ -283,6 +363,8 @@ final class HostController {
     private let cursorWatcher = CursorWatcher()
     /// The viewer whose microphone plays into bb1 mic (host queue): one at a time, whoever turned it on last.
     private weak var micSession: HostSession?
+    /// How each computer's last connection went (host queue), so the next one starts from there.
+    private var lastLines: [String: (line: LineRate, us: UInt64)] = [:]
     private let micPlayer = MicPlayer()
     private var micDriverObserver: NSObjectProtocol?
     private var input = (moves: 0, clicks: 0, keys: 0, scrolls: 0)
@@ -368,6 +450,7 @@ final class HostController {
         setMutedApps(AppSettings.load().mutedApps)
 
         // One encoder for everyone; each client gets its own copy (own frame numbers, resends and pacing).
+        pipeline.isBehind = { [weak self] in self?.live.get.contains { $0.isBehind } ?? false }
         pipeline.onEncodedFrame = { [weak self] frame in self?.live.get.forEach { $0.send(frame) } }
         audio.onChunk = { [weak self] pcm, captureUs in self?.live.get.forEach { $0.sendAudio(pcm, captureUs: captureUs) } }
         pipeline.onAudio = { [weak self] sample in
@@ -380,7 +463,10 @@ final class HostController {
         }
         pipeline.onStreamInfo = { [weak self] info in
             guard let self else { return }
-            self.queue.async { self.sessions.forEach { self.sendStreamConfig(info, to: $0) } }
+            self.queue.async {
+                self.sessions.forEach { self.sendStreamConfig(info, to: $0) }
+                self.resizeRates()
+            }
         }
 
         queue.async {
@@ -691,7 +777,7 @@ final class HostController {
             channel.send(.notice(error))
         }
         warnIfLowOnDisk(s)
-        startGentlyIfRelayed(s)
+        startRate(s)
         // Everyone shares one encoder, so it has to be a codec every client decodes. The others get the
         // new stream config (and a keyframe) if it changes.
         pipeline.setCodec(streamCodec())
@@ -822,6 +908,7 @@ final class HostController {
         Log.info("host: session \(s.id) with \(s.name) ended: \(reason)")
         sessions.removeAll { $0 === s }
         live.with { $0 = sessions }
+        if !s.control.peerId.isEmpty { lastLines[s.control.peerId] = (s.line, Clock.nowUs()) }
         if micSession === s { stopMic("\(s.name) left") }
         if let bye {
             s.control.send(.bye(bye))
@@ -840,7 +927,7 @@ final class HostController {
             activity = nil
         } else {
             // The bitrate followed the slowest client; it may have been this one.
-            pipeline.setBitrateScale(sessions.map(\.rate).min() ?? 1)
+            limitBitrate()
         }
         notifyChange()
     }
@@ -907,11 +994,13 @@ final class HostController {
         switch message {
         case .ping(let p):
             s.lastPingUs = Clock.nowUs()
+            if let ms = p.rttMs { noteRoundTrip(ms, of: s) }
             let c = pipeline.counters.get
             s.control.send(.pong(PongMsg(seq: p.seq, clientUs: p.clientUs, hostUs: Clock.nowUs(),
                                          captured: c.captured, encoded: c.encoded, sent: s.sent.get,
                                          encodeAvgUs: UInt64(c.encodeAvgUs), hostRecoveries: c.recoveryTotal)))
         case .requestKeyframe(let reason):
+            if s.keyframeOnItsWay { Log.info("host: \(s.name) asked for a keyframe (\(reason)); one is on its way"); return }
             pipeline.requestKeyframe("client: \(reason)")
         // Input from a viewer whose mouse or keyboard the owner turned off falls through to `default` (ignored).
         // Controller messages, when they exist, go here too, checked against `s.allowsController`.
@@ -943,7 +1032,8 @@ final class HostController {
         case .bye(let reason):
             endSession(s, "client said bye: \(reason)")
         case .nack(let n):
-            s.resend(n)
+            // First asks get here a round trip after the frame, each next try a little over another one later.
+            s.resend(n, lateUs: s.delay.normalMs.map { UInt64(min(2_000, max(600, $0 * 5)) * 1000) } ?? 2_000_000)
         case .clientLog(let line):
             Log.local("[\(s.name)] \(line)")
         case .clipboard(let c):
@@ -1045,8 +1135,9 @@ final class HostController {
             self.watchdogTicks += 1
             if self.watchdogTicks % 4 == 0 { self.logStats() }
             if self.watchdogTicks % 8 == 0 { self.publishDisplays() } // a display plugged in or out
-            for s in self.sessions where Clock.nowUs() - s.lastPingUs > 3_000_000 {
-                self.endSession(s, "no heartbeat from the client for 3 s")
+            for s in self.sessions where Clock.nowUs() - s.lastPingUs > 5_000_000 {
+                // Longer than the client waits (2-4 s), so it's the one that decides to reconnect.
+                self.endSession(s, "no heartbeat from the client for 5 s")
             }
             guard !self.sessions.isEmpty else { return }
             self.pipeline.checkHealth(lastPointerUs: self.lastPointerUs, recentInputUs: self.recentInputUs)
@@ -1098,45 +1189,124 @@ final class HostController {
         }
         statsBaseline = (c.captured, c.encoded, c.keyframes)
         input = (0, 0, 0, 0)
-        for d in perClient { adaptRate(d.s, packets: d.bytes / 1200, resent: d.resent) }
+        for d in perClient {
+            let skipped = d.s.resendsSkipped.with { n -> UInt64 in defer { n = 0 }; return n }
+            if skipped > 0 { Log.info("stats: \(skipped) resends to \(d.s.name) skipped (too late)") }
+            // Skipped ones were asked for too: they count as loss.
+            adaptRate(d.s, bytes: d.bytes, resent: d.resent + skipped)
+        }
     }
 
-    /// Lost packets mean we're sending more than the path carries (a relay, a far-away Mac, busy Wi-Fi):
-    /// back off fast, then creep back up while nothing is lost. Lower bitrate and gentler bursts.
-    private func adaptRate(_ s: HostSession, packets: UInt64, resent: UInt64) {
-        var rate = s.rate
-        if resent >= max(4, packets / 50) {
-            rate = max(0.15, rate * 0.7)
-            s.cleanSeconds = 0
-        } else {
-            s.cleanSeconds += 1
-            if s.cleanSeconds >= 4 && rate < 1 {
-                rate = min(1, rate * 1.15)
-                s.cleanSeconds = 2
-            }
+    /// Lost packets can mean we're sending more than the path carries (a relay, a far-away Mac, busy Wi-Fi):
+    /// back off fast, then creep back up while nothing extra is lost. Lower bitrate and gentler bursts.
+    private func adaptRate(_ s: HostSession, bytes: UInt64, resent: UInt64) {
+        let old = s.rate
+        // Far away, an idle screen says nothing about what the line carries: climbing on that, the next scroll
+        // buried it.
+        let wasBehind = s.wasBehind.with { b -> Bool in defer { b = false }; return b }
+        let used = wasBehind || Double(bytes) * 8 / 1_000_000 >= fullMbps * old * 0.4
+        let loss = s.line.step(packets: bytes / UInt64(BB1.maxDatagram), resent: resent, backingUp: s.delay.backingUp(nowUs: Clock.nowUs()),
+                               lowest: LineRate.lowest(fullMbps: fullMbps), mayClimb: used || !s.isFar, settled: s.isSettled)
+        guard s.rate != old else { return }
+        if s.rate < old { s.cutUs = Clock.nowUs() }
+        setRate(s.rate, for: s, because: s.rate < old
+                ? String(format: "%llu packets lost, %.0f%% (usually %.0f%%)", resent, loss * 100, s.line.usualLoss * 100) : "no loss")
+    }
+
+    /// Lower the bitrate as soon as the client's line starts backing up, before frames arrive late.
+    private func noteRoundTrip(_ ms: Double, of s: HostSession) {
+        let cut = s.delay.note(ms: ms, nowUs: Clock.nowUs())
+        let far = (s.delay.normalMs ?? 0) > 50 && (s.isFar || s.delay.isKnown) // one slow ping doesn't make it far
+        if far != s.isFar {
+            s.isFar = far
+            // Not over Tailscale, but not at home either.
+            let start = far ? min(s.rate, 10 / fullMbps) : s.rate
+            setRate(start, for: s, because: String(format: "%@, round trip %.0f ms", far ? "far away" : "nearby", ms))
         }
-        guard rate != s.rate else { return }
-        setRate(rate, for: s, because: rate < s.rate ? "\(resent) packets resent" : "no loss")
+        guard let cut, s.isSettled else { return }
+        let old = s.rate
+        s.line.cut(to: cut.severe ? 0.5 : 0.75, lowest: LineRate.lowest(fullMbps: fullMbps))
+        guard s.rate < old else { return } // already at the lowest
+        s.cutUs = Clock.nowUs()
+        setRate(s.rate, for: s, because: String(format: "round trip %.0f ms, usually %.0f: the line is backing up", ms, cut.normalMs))
+    }
+
+    /// The bitrate at full quality.
+    private var fullMbps: Double {
+        if let set = pipeline.settings.bitrateMbps { return Double(set) }
+        if let i = pipeline.info { return Double(StreamPipeline.defaultBitrate(width: i.width, height: i.height)) }
+        // No encoder yet: it will be the size of the screen.
+        guard !pipeline.settings.synthetic, let mode = CGDisplayCopyDisplayMode(sharedDisplay ?? CGMainDisplayID()) else { return 30 }
+        return Double(StreamPipeline.defaultBitrate(width: mode.pixelWidth, height: mode.pixelHeight))
+    }
+
+    /// The screen's size changed, and the full bitrate with it: keep sending what each line carries.
+    private func resizeRates() {
+        for s in sessions {
+            let old = s.rate
+            s.line.resize(fullMbps: fullMbps, isFar: s.isFar)
+            if s.rate != old { setRate(s.rate, for: s, because: "another screen size") }
+        }
+    }
+
+    /// One encoder: its bitrate follows the slowest client. Each client keeps its own burst pacing.
+    private func limitBitrate() {
+        let slowest = sessions.map(\.rate).min() ?? 1
+        pipeline.setBitrateLimit(slowest < 1 ? max(3, Int((fullMbps * slowest).rounded())) : nil)
     }
 
     private func setRate(_ rate: Double, for s: HostSession, because reason: String) {
-        let full = pipeline.info.map { pipeline.settings.bitrateMbps ?? StreamPipeline.defaultBitrate(width: $0.width, height: $0.height) } ?? 30
-        s.setRate(rate, bitrateMbps: max(3, Int(Double(full) * rate)))
-        // One encoder: its bitrate follows the slowest client. Each client keeps its own burst pacing.
-        pipeline.setBitrateScale(sessions.map(\.rate).min() ?? rate)
-        Log.info(String(format: "host: sending %@ at %.0f%% of full quality (%@)", s.name, rate * 100, reason))
+        let mbps = max(3, Int((fullMbps * rate).rounded()))
+        s.setRate(rate, bitrateMbps: mbps)
+        limitBitrate()
+        Log.info(String(format: "host: sending %@ at %.0f%% of full quality, %d Mbps (%@)", s.name, rate * 100, mbps, reason))
     }
 
-    /// Over a Tailscale relay, start at a rate a relay can carry instead of losing the first keyframe.
-    private func startGentlyIfRelayed(_ s: HostSession) {
-        guard let address = s.control.remoteAddress, Tailscale.isTailscaleIP(address) else { return }
+    /// Where a new connection's bitrate starts. On the home network, full quality. Over Tailscale the computer may
+    /// be on the other side of the world even when the path is direct: start at what most lines carry and climb
+    /// (it takes seconds), instead of burying the line under the first keyframe. One that was here in the last day
+    /// starts where it left off.
+    private func startRate(_ s: HostSession) {
+        let full = fullMbps
+        let address = s.control.remoteAddress.flatMap { Tailscale.isTailscaleIP($0) ? $0 : nil }
+        // (BB1_TEST_AWAY: as if over Tailscale, for far-away-test.sh.)
+        let away = address != nil || ProcessInfo.processInfo.environment["BB1_TEST_AWAY"] != nil
+        var start = LineRate(rate: !away ? 1 : min(0.5, 10 / full))
+        var why = !away ? "home network" : "starting gently over Tailscale"
+        var remembered = false
+        if let last = lastLines[s.control.peerId], !s.control.peerId.isEmpty {
+            let age = Clock.nowUs() - last.us
+            // Under a minute ago it's reconnecting in the middle of whatever dropped it. From longer ago, not
+            // below 10 Mbps: a connection's last moments are often its worst.
+            if age < 60_000_000 || (away && age < 86_400_000_000) {
+                start = last.line
+                start.resize(fullMbps: full, isFar: away)
+                start.cleanSeconds = 0
+                if age >= 60_000_000 { start.rate = max(start.rate, min(0.3, 10 / full)) }
+                why = "where its last connection left off"
+                remembered = true
+            }
+        }
+        start.resize(fullMbps: full, isFar: away)
+        s.line = start
+        s.isFar = away // until its first round trips say otherwise
+        setRate(start.rate, for: s, because: why)
+
+        guard let address else { return }
+        let startedAt = start.rate, known = remembered
         DispatchQueue.global().async { [weak self] in
-            guard let path = Tailscale.pathDescription(to: address, in: Tailscale.status()) else { return }
-            Log.info("host: \(s.name) is connected via Tailscale, \(path)")
-            guard path.hasPrefix("relayed") else { return }
+            let status = Tailscale.status()
+            guard let path = Tailscale.pathDescription(to: address, in: status) else { return }
+            let home = Tailscale.isAtHome(address, in: status)
+            Log.info("host: \(s.name) is connected via Tailscale, \(path)\(home ? " on the home network" : "")")
             self?.queue.async {
-                guard let self, self.sessions.contains(where: { $0 === s }), s.rate > 0.4 else { return }
-                self.setRate(0.4, for: s, because: "Tailscale relay")
+                guard let self, self.sessions.contains(where: { $0 === s }) else { return }
+                let relay = min(0.4, 12 / full) // a relay drops whatever doesn't fit its short queue
+                if path.hasPrefix("relayed"), s.rate > relay {
+                    self.setRate(relay, for: s, because: "Tailscale relay")
+                } else if home, !known, s.rate == startedAt, s.rate < 1 { // not if it already had to come down
+                    self.setRate(1, for: s, because: "on the home network")
+                }
             }
         }
     }
