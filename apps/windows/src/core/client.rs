@@ -45,7 +45,7 @@ impl Auth {
 
 #[derive(Clone, Debug)]
 pub struct Target {
-    /// The address in use: "100.101.102.103:47800", "kenobi.local", "[fd7a::1]:47800"
+    /// The address in use: "100.101.102.103:47800", "studio.local", "[fd7a::1]:47800"
     pub address: String,
     pub label: String,
     pub auth: Auth,
@@ -1478,7 +1478,7 @@ mod tests {
     #[test]
     fn addresses_get_the_default_port() {
         assert_eq!(with_port("100.101.102.103"), "100.101.102.103:47800");
-        assert_eq!(with_port("kenobi.local:5000"), "kenobi.local:5000");
+        assert_eq!(with_port("studio.local:5000"), "studio.local:5000");
         assert_eq!(with_port("fd7a:115c:a1e0::1"), "[fd7a:115c:a1e0::1]:47800");
         assert_eq!(host_part("[fd7a:115c:a1e0::1]:47800"), "fd7a:115c:a1e0::1");
         assert_eq!(host_part("100.101.102.103:47800"), "100.101.102.103");

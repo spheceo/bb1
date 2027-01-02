@@ -5,8 +5,8 @@ import Network
 /// Lets your other devices read this Mac's bb1 logs over Tailscale (port 47802, plain HTTP), the same
 /// way the Windows app serves its own (apps/windows/src/core/logserve.rs):
 ///
-///     curl http://kenobi:47802/                  what this Mac is, and its log files
-///     curl http://kenobi:47802/logs/host.log     the whole file (?tail=200000 for the last 200 KB)
+///     curl http://studio:47802/                  what this Mac is, and its log files
+///     curl http://studio:47802/logs/host.log     the whole file (?tail=200000 for the last 200 KB)
 ///
 /// Only devices on the same Tailscale account get in (checked with `tailscale whois`), plus this Mac
 /// itself. Logs hold counts and events, never what was typed or shown. `scripts/bb1-logs.sh` fetches.

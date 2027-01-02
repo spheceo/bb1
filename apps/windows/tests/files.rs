@@ -56,7 +56,7 @@ fn to(port: u16, secret: &[u8]) -> Recipient {
     let secret = secret.to_vec();
     Recipient {
         id: store::device_id(),
-        name: "Kenobi".into(),
+        name: "Studio".into(),
         routes: Arc::new(move || vec![Route { address: format!("127.0.0.1:{port}"), auth: Auth::Device(secret.clone()) }]),
         invite: None,
     }
@@ -210,7 +210,7 @@ fn turned_away() {
     // Nobody there at all.
     let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let id = a.files.send(vec![source("refused", "b.txt", 1)], to(nobody, &SECRET));
-    assert_eq!(wait(&a.files, &id).status(), "Couldn't reach Kenobi. Is bb1 open there?");
+    assert_eq!(wait(&a.files, &id).status(), "Couldn't reach Studio. Is bb1 open there?");
     assert_eq!(std::fs::read_dir(&a.folder).unwrap().count(), 0);
     a.files.stop();
 }
@@ -222,7 +222,7 @@ fn fetched_by_the_one_watching() {
     let viewer = side("fetch-viewer");
     store::KnownHost::remember(store::KnownHost {
         host_id: store::device_id(),
-        name: "Kenobi".into(),
+        name: "Studio".into(),
         secret: SECRET.to_vec(),
         tailscale_ip: None,
         address: Some(format!("127.0.0.1:{}", host.port)),
@@ -245,7 +245,7 @@ fn fetched_by_the_one_watching() {
     assert_eq!(t.phase, Phase::Done, "{t:?}");
     assert_eq!(*invited.lock().unwrap(), 1);
     let t = wait(&viewer.files, &id);
-    assert_eq!((t.phase.clone(), t.peer.as_str()), (Phase::Done, "Kenobi"), "{t:?}");
+    assert_eq!((t.phase.clone(), t.peer.as_str()), (Phase::Done, "Studio"), "{t:?}");
     assert!(std::fs::read(&film).unwrap() == std::fs::read(viewer.folder.join("film.mov")).unwrap());
     host.files.stop();
     viewer.files.stop();

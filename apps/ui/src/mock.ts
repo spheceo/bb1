@@ -6,7 +6,7 @@ import type { Command, State, Transfer } from "./types";
 export function startMock(push: (s: State) => void): (c: Command) => void {
   let s: State = {
     platform: "linux",
-    me: "mandalorian",
+    me: "workshop",
     build: "v0.0.1",
     tailscaleRunning: true,
     computers: [

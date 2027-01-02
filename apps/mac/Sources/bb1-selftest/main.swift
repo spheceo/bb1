@@ -247,11 +247,11 @@ func checkFiles() throws {
     func config(_ name: String, _ folder: String) -> Files.Config {
         Files.Config(name: name, deviceId: DeviceIdentity.id, folder: folder, receive: true, allowTailscale: false)
     }
-    let there = Files(config("Kenobi", saved)), here = Files(config("Me", root + "/mine"))
+    let there = Files(config("Studio", saved)), here = Files(config("Me", root + "/mine"))
     there.listen()
     Thread.sleep(forTimeInterval: 0.5)
     func to(_ port: UInt16, _ secret: Data) -> FileRecipient {
-        FileRecipient(id: DeviceIdentity.id, name: "Kenobi", routes: { [FileRoute(endpoint: FileRoute.address("127.0.0.1", port), auth: .device(secret: secret))] })
+        FileRecipient(id: DeviceIdentity.id, name: "Studio", routes: { [FileRoute(endpoint: FileRoute.address("127.0.0.1", port), auth: .device(secret: secret))] })
     }
     func wait(_ f: Files, _ id: String) -> Transfer? {
         let start = Date()
@@ -274,7 +274,7 @@ func checkFiles() throws {
     try fm.createSymbolicLink(atPath: source + "/Trip/first.jpg", withDestinationPath: "one.jpg")
     try fm.createSymbolicLink(atPath: source + "/Trip/outside", withDestinationPath: "../../support")
     let mixed = wait(here, here.send([film, source + "/Trip", empty], to: to(port, secret)))
-    check("files: several at once arrive", mixed?.phase == .done && mixed?.name == "3 items" && mixed?.status == "Sent to Kenobi")
+    check("files: several at once arrive", mixed?.phase == .done && mixed?.name == "3 items" && mixed?.status == "Sent to Studio")
     check("files: with the same contents", same(film, saved + "/film.mov") && same(source + "/Trip/more/two.jpg", saved + "/Trip/more/two.jpg")
           && same(empty, saved + "/empty.txt") && fm.fileExists(atPath: saved + "/Trip/more/nothing in here"))
     check("files: links stay inside", (try? fm.destinationOfSymbolicLink(atPath: saved + "/Trip/first.jpg")) == "one.jpg"
@@ -299,11 +299,11 @@ func checkFiles() throws {
     let wrong = wait(here, here.send([empty], to: to(port, Data(repeating: 1, count: 32))))
     check("files: a wrong secret doesn't get in", { if case .failed? = wrong?.phase { return true }; return false }())
     let nobody = wait(here, here.send([empty], to: to(1, secret)))
-    check("files: nobody there", nobody?.status == "Couldn't reach Kenobi. Is bb1 open there?")
+    check("files: nobody there", nobody?.status == "Couldn't reach Studio. Is bb1 open there?")
 
     // The computer that's being watched asks the one watching to come and get it.
     let invited = there.send([film], to: FileRecipient(id: DeviceIdentity.id, name: "Viewer", routes: { [] }, invite: { offer in
-        here.fetch(offer, from: FileRoute(endpoint: FileRoute.address("127.0.0.1", port), auth: .device(secret: secret)), name: "Kenobi")
+        here.fetch(offer, from: FileRoute(endpoint: FileRoute.address("127.0.0.1", port), auth: .device(secret: secret)), name: "Studio")
         return true
     }))
     check("files: fetched by the one watching", wait(there, invited)?.phase == .done && wait(here, invited)?.phase == .done
@@ -349,10 +349,10 @@ func writeVectors(to url: URL) throws {
                                    "deviceId": "DEVICE-1", "mode": "tailscale", "ecdhPub": clientPub.base64EncodedString(),
                                    "appBuild": 3, "codecs": ["h264"]])),
         .hostHello(try fromJSON(["version": 4, "nonce": hostNonce.base64EncodedString(), "proof": Data([1, 2]).base64EncodedString(),
-                                 "name": "kenobi", "hostId": "HOST-1", "ecdhPub": hostPub.base64EncodedString(), "appBuild": 80])),
+                                 "name": "studio", "hostId": "HOST-1", "ecdhPub": hostPub.base64EncodedString(), "appBuild": 80])),
         .clientProof(Data([9, 8, 7])),
         .authFailed("nope"),
-        .welcome(hostName: "kenobi"),
+        .welcome(hostName: "studio"),
         .streamConfig(StreamConfig(width: 1920, height: 1080, codec: .h264, fps: 60, bitrateMbps: 30,
                                    lowLatencyEncoder: true, udpPort: 47801, sessionId: 5, epoch: 2)),
         .requestKeyframe(reason: "lost"),
@@ -373,7 +373,7 @@ func writeVectors(to url: URL) throws {
         .clipboard(ClipboardMsg(text: "copied", png: nil)),
         .clipboard(ClipboardMsg(text: nil, png: Data([0x89, 0x50]))),
         .setAudio(true),
-        .paired(PairedMsg(hostId: "HOST-1", hostName: "kenobi", secret: secret)),
+        .paired(PairedMsg(hostId: "HOST-1", hostName: "studio", secret: secret)),
         .cursor(CursorMsg(png: Data([1]), width: 16.5, height: 24.5, hotX: 4.5, hotY: 2.5)),
         .capsLock(true),
         .displays(DisplaysMsg(displays: [DisplayInfo(id: "1", name: "Built-in", width: 3024, height: 1964, primary: true),

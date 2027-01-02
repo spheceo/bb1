@@ -84,7 +84,7 @@ impl Transfer {
         if self.phase == Phase::Done { 1.0 } else if self.total == 0 { 0.0 } else { (self.done as f64 / self.total as f64).min(1.0) }
     }
 
-    /// "Sending to Kenobi", "Saved in Downloads/bb1"
+    /// "Sending to Studio", "Saved in Downloads/bb1"
     pub fn status(&self) -> String {
         let peer = &self.peer;
         match (&self.phase, self.incoming) {

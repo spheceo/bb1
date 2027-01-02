@@ -1,7 +1,7 @@
 import AppKit
 import BB1Core
 
-/// What the stream window shows over the other computer's screen: "Drop to send to Kenobi" while files are
+/// What the stream window shows over the other computer's screen: "Drop to send to Studio" while files are
 /// dragged over it, which then shrinks into the transfer's progress in the corner, and ends in a tick.
 /// One card that changes shape; Linux and Windows draw the same one (core/overlay.rs). Main thread only.
 final class DropOverlay {

@@ -338,7 +338,7 @@ impl Directory {
         {
             let mut s = self.state.lock().unwrap();
             // One row per Mac. A paired Mac is recognised on every network by its pairing, so its
-            // Tailscale name ("kenobi") and Bonjour name ("Sam's MacBook Air") meet in one row.
+            // Tailscale name ("studio") and Bonjour name ("Sam's MacBook Air") meet in one row.
             struct Row {
                 name: String,
                 lan: Option<String>,

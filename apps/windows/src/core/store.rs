@@ -267,7 +267,7 @@ pub fn short_path(path: &std::path::Path) -> String {
     }
 }
 
-/// "192.168.3.10:47800" → "192.168.3.10", "[fd7a::1]:47800" → "fd7a::1", "kenobi" → "kenobi"
+/// "192.168.3.10:47800" → "192.168.3.10", "[fd7a::1]:47800" → "fd7a::1", "studio" → "studio"
 pub fn host_of(address: &str) -> String {
     let a = address.trim();
     if let Some(rest) = a.strip_prefix('[') {
@@ -298,6 +298,6 @@ mod tests {
         assert_eq!(paired_over_tailscale.routes(), vec!["100.101.102.103".to_string()]);
         assert_eq!(host_of("[fd7a::1]:47800"), "fd7a::1");
         assert_eq!(host_of("192.168.3.10:47800"), "192.168.3.10");
-        assert_eq!(host_of("kenobi"), "kenobi");
+        assert_eq!(host_of("studio"), "studio");
     }
 }

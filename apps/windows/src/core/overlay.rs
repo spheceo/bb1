@@ -1,4 +1,4 @@
-//! What the stream window draws over the other computer's screen: "Drop to send to Kenobi" while files are
+//! What the stream window draws over the other computer's screen: "Drop to send to Studio" while files are
 //! dragged over it, which then shrinks into the transfer's progress in the corner, and ends in a tick.
 //!
 //! It's one card that changes shape, drawn here into a small picture (premultiplied RGBA), so Linux (SDL)
@@ -246,7 +246,7 @@ impl Overlay {
         c.shape([0.0, 0.0, w, h], [0.086, 0.09, 0.105], 0.94, |x, y| rounded(x, y, w, h, r));
         c.shape([0.0, 0.0, w, h], white, 0.14, |x, y| (rounded(x, y, w, h, r) + 0.5 * s).abs() - 0.5 * s);
 
-        // "Drop to send to Kenobi", with an arrow that keeps pointing down.
+        // "Drop to send to Studio", with an arrow that keeps pointing down.
         if self.card > 0.01 {
             let a = self.card;
             let (cx, cy) = (w / 2.0, h / 2.0 - 18.0 * s);
@@ -484,7 +484,7 @@ mod tests {
     fn from_a_card_to_a_tick_and_away() {
         let mut o = Overlay::default();
         assert_eq!(run(&mut o, 0.0, 0.1), (0, 0, 0, 0, false));
-        o.drag(Some("Kenobi"));
+        o.drag(Some("Studio"));
         let (x, y, w, h, _) = run(&mut o, 0.0, 1.0);
         assert!((x + w as i32 / 2 - 800).abs() < 3 && (y + h as i32 / 2 - 500).abs() < 3, "in the middle");
         o.drag(None);
@@ -541,7 +541,7 @@ mod tests {
             let plain: Vec<u8> = o.pixels.chunks(4).flat_map(|p| [0, 1, 2, 3].map(|i| if i == 3 { p[3] } else { (p[i] as u32 * 255 / p[3].max(1) as u32) as u8 })).collect();
             e.write_header().unwrap().write_image_data(&plain).unwrap();
         };
-        o.drag(Some("Kenobi"));
+        o.drag(Some("Studio"));
         let w = run(&mut o, 0.0, 1.0).2;
         save(&o, w, "1-drop");
         o.drag(None);
@@ -552,7 +552,7 @@ mod tests {
         save(&o, w, "3-going");
         let w = run(&mut o, 5.0, 2.0).2;
         save(&o, w, "4-ring");
-        o.show(vec![Shown { text: "Sent to Kenobi".into(), ..shown("a", 1.0, Some(true)) }]);
+        o.show(vec![Shown { text: "Sent to Studio".into(), ..shown("a", 1.0, Some(true)) }]);
         let w = run(&mut o, 0.0, 1.0).2;
         save(&o, w, "5-done");
         o.show(vec![Shown { text: "There isn't enough room: it needs 4.2 GB, and 1 GB is free".into(), ..shown("b", 0.4, Some(false)) }]);

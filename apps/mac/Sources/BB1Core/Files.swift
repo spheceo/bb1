@@ -31,7 +31,7 @@ public struct Transfer {
         phase == .done ? 1 : total == 0 ? 0 : min(1, Double(done) / Double(total))
     }
 
-    /// "Sending to Kenobi", "Saved in Downloads/bb1"
+    /// "Sending to Studio", "Saved in Downloads/bb1"
     public var status: String {
         switch phase {
         case .waiting where done > 0: return "Waiting for \(peer)"

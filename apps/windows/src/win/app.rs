@@ -279,7 +279,7 @@ pub fn quit() {
     }
 }
 
-/// Opens a stream window (hidden while the main window can show the connection being made) and connects to `address` ("100.101.102.103", "kenobi.local:47800").
+/// Opens a stream window (hidden while the main window can show the connection being made) and connects to `address` ("100.101.102.103", "studio.local:47800").
 pub fn connect_to(address: &str, label: &str) {
     if client().is_some() {
         return;
