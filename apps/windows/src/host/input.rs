@@ -334,7 +334,7 @@ struct Pad {
     owner: Arc<AtomicU32>,
 }
 
-/// How long a dropped viewer's controllers wait for it to reconnect (LEPC's reconnects took up to 22 s).
+/// How long a dropped viewer's controllers wait for it to reconnect (a friend's PC took up to 22 s).
 const KEEP_FOR_RECONNECT: Duration = Duration::from_secs(30);
 
 /// Every viewer's virtual controllers. Connects to ViGEmBus when the first controller arrives (and

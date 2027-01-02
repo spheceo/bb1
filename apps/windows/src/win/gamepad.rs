@@ -199,7 +199,7 @@ fn run() {
     let mut slots = Slots::default();
     let mut session = 0u64;
     let mut scanned_at: Option<Instant> = None;
-    // A controller SDL listed but couldn't open (LEPC 2026-11-21: "HIDAPI device disconnected while
+    // A controller SDL listed but couldn't open (a friend's PC, 2026-11-21: "HIDAPI device disconnected while
     // opening", then SDL never listed that PS4 controller again and the friend had none for the rest
     // of the evening): if none opens in 3 s, start SDL's controller support again so it looks afresh.
     let mut restart_at: Option<Instant> = None;

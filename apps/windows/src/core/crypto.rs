@@ -167,7 +167,7 @@ pub fn open_audio(datagram: &[u8], key: &[u8; 32]) -> Option<(u32, u64, Vec<u8>)
 /// each datagram carrying the newest frame and copies of two earlier ones (20 and 40 ms before), so a
 /// frame is only missing if all three datagrams are. Header as PCM's, with byte 1 the frame count;
 /// sealed: per frame, newest first, its age in frames (u8), length (u16 LE) and bytes.
-/// (PCM was ~1.5 Mbps a copy: half of a far friend's whole line, LEPC 2026-11-21.)
+/// (PCM was ~1.5 Mbps a copy: half of a far friend's whole line, 2026-11-21.)
 pub const AUDIO_OPUS_TYPE: u8 = 0x04;
 
 /// Host side: seal Opus frames (age in frames behind `seq`, bytes) as one datagram.

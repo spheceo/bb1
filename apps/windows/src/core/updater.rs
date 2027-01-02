@@ -369,7 +369,7 @@ fn update_mac(target: &Target, build: i64, report: &dyn Fn(f64)) -> Result<i64, 
     Err("didn't come back after updating".into())
 }
 
-/// "PC", "PC and LEPC", "A, B and C"
+/// "PC", "PC and Studio", "A, B and C"
 pub fn list(names: &[String]) -> String {
     match names.len() {
         0 => String::new(),

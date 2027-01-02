@@ -250,7 +250,7 @@ impl Directory {
     fn refresh_tailscale(&self) {
         let peers = tailscale::peers();
         let running = peers.is_some();
-        // One slow or failed `tailscale status` isn't Tailscale stopping (LEPC, 2026-11-21: every Mac
+        // One slow or failed `tailscale status` isn't Tailscale stopping (a friend's PC, 2026-11-21: every Mac
         // showed as offline for 10 s in the middle of a session). Keep what we had for one round.
         {
             let mut s = self.state.lock().unwrap();

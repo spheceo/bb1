@@ -440,7 +440,7 @@ impl Host {
     /// 5 ms of sound (960 bytes: 240 frames, stereo, i16). Sent to viewers that asked for sound.
     /// A pause (more than 100 ms of digital silence) isn't sent: the client plays silence when nothing
     /// arrives. Its packets are still counted, so the client can tell a pause from a lost packet.
-    /// Shorter silences are sent like sound, or the client takes each one for a lost packet (LEPC,
+    /// Shorter silences are sent like sound, or the client takes each one for a lost packet (a friend's PC,
     /// 2026-11-21: "12 gaps a second" in quiet games that were only these).
     pub fn audio_chunk(&self, pcm: &[u8], capture_us: u64) {
         let silent = pcm.chunks_exact(2).all(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs() <= 2);
@@ -949,7 +949,7 @@ fn stream_session(shared: &Arc<Shared>, authed: Authed, writer: (TcpStream, Stre
     let over_tailscale = reader.peer_addr().ok().is_some_and(|a| tailscale::is_tailscale_ip(&plain_ip(a.ip()).to_string()));
     let remembered = remembered_rate(shared, &peer_id);
     // A computer coming in over Tailscale may be across town: its whole first keyframe at full quality
-    // can back its line up for 15 s (LEPC, 2026-11-21: 1.5 s behind at 30 Mbps). Start it at half and
+    // can back its line up for 15 s (a friend's PC, 2026-11-21: 1.5 s behind at 30 Mbps). Start it at half and
     // climb; one that turns out to be on the home network goes to full once its path is known.
     // (Half, but never more than 15 Mbps: half of a 4K screen's 80 is still more than most lines carry.)
     let start = remembered.unwrap_or(RateState { rate: if over_tailscale { (15.0 / bitrate as f64).min(0.5) } else { 1.0 }, ..Default::default() });
@@ -1636,8 +1636,8 @@ fn adapt_rate(shared: &Shared, s: &Arc<Session>, packets: u64, resent: u64) {
 fn rate_step(r: &mut RateState, packets: u64, resent: u64, backing_up: bool, lowest: f64) -> f64 {
     let loss = if packets > 0 { resent as f64 / packets as f64 } else { 0.0 };
     // Back off only on loss well above this line's usual. Some lines lose packets whatever we send:
-    // a friend in another city (2026-11-05) had a steady ~2%, LEPC (2026-11-21) ~7% at every bitrate
-    // from 2 to 12 Mbps. Backing off for that kept LEPC at 4-6 Mbps of 30 for an hour (63% of its
+    // a friend in another city (2026-11-05) had a steady ~2%, another friend's PC (2026-11-21) ~7% at every bitrate
+    // from 2 to 12 Mbps. Backing off for that kept that PC at 4-6 Mbps of 30 for an hour (63% of its
     // seconds had a cut; 10% with this), and cost picture without saving a single packet.
     let threshold = loss_threshold(r.loss_floor);
     let too_much = resent >= 12 && loss >= threshold;
@@ -1663,7 +1663,7 @@ fn rate_step(r: &mut RateState, packets: u64, resent: u64, backing_up: bool, low
 }
 
 /// The share of a second's packets lost that means "too much": half again this line's usual loss
-/// plus 3 points, and never under 5%. (LEPC's 7% → 13%; a clean line's 0% → 5%.)
+/// plus 3 points, and never under 5%. (A friend's PC's 7% → 13%; a clean line's 0% → 5%.)
 fn loss_threshold(floor: f64) -> f64 {
     (floor * 1.5 + 0.03).max(0.05)
 }
@@ -1688,7 +1688,7 @@ fn note_rtt(shared: &Shared, s: &Arc<Session>, rtt: f64) {
         } else {
             d.high = 0;
         }
-        // For a full second (4 pings in a row). A Wi-Fi hiccup is a short spike, however high: on LEPC
+        // For a full second (4 pings in a row). A Wi-Fi hiccup is a short spike, however high: on a friend's PC
         // (2026-11-21) 148 of 177 cuts were one spike with a normal round trip right after, and a lower
         // bitrate doesn't help with those. A queue we're filling stays up until we send less.
         if d.high >= 4 && d.last_cut.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
@@ -1736,7 +1736,7 @@ fn set_rate(shared: &Shared, s: &Arc<Session>, rate: f64, why: &str) {
 mod tests {
     use super::*;
 
-    /// A line that loses ~7% whatever we send (LEPC's) settles near full quality; one where we're
+    /// A line that loses ~7% whatever we send (a friend's PC's) settles near full quality; one where we're
     /// sending too much (a third lost) still comes down to the lowest.
     #[test]
     fn line_noise_isnt_congestion() {
