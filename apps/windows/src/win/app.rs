@@ -238,7 +238,7 @@ pub fn run() {
     set_event_window(main);
     // The icon by the clock; `--host` starts sharing (and keeps the window out of the way).
     crate::win::tray::init(host_arg);
-    // Started with an address (bb1.exe 100.80.66.124): connect straight away.
+    // Started with an address (bb1.exe 100.101.102.103): connect straight away.
     if let Some((paths, to)) = sending {
         crate::win::files::send(paths, to);
     } else if let Some(address) = std::env::args().nth(1).filter(|a| !a.starts_with('-')) {
@@ -279,7 +279,7 @@ pub fn quit() {
     }
 }
 
-/// Opens a stream window (hidden while the main window can show the connection being made) and connects to `address` ("100.80.66.124", "kenobi.local:47800").
+/// Opens a stream window (hidden while the main window can show the connection being made) and connects to `address` ("100.101.102.103", "kenobi.local:47800").
 pub fn connect_to(address: &str, label: &str) {
     if client().is_some() {
         return;

@@ -10,8 +10,8 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
     build: "v0.0.1",
     tailscaleRunning: true,
     computers: [
-      { name: "Siphesihle’s MacBook Air", address: "100.80.66.124", online: true, quiet: true, latencyMs: 7, previewVersion: 1 },
-      { name: "Siphesihle’s MacBook Air M4", address: "192.168.68.103:47800", online: true, quiet: false, latencyMs: 3, previewVersion: 1 },
+      { name: "Sam’s MacBook Air", address: "100.101.102.103", online: true, quiet: true, latencyMs: 7, previewVersion: 1 },
+      { name: "Sam’s MacBook Air M4", address: "192.168.1.20:47800", online: true, quiet: false, latencyMs: 3, previewVersion: 1 },
       { name: "PC", online: false, quiet: true, previewAgo: "2 days ago" },
     ],
     stream: null,
@@ -34,10 +34,10 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
     s.settings.sharing = true;
     s.sharing = {
       state: "on",
-      pairing: { device: "Siphesihle’s MacBook Air M4", code: "482913" },
-      viewers: [{ id: 1, name: "Siphesihle’s MacBook Air", mouse: true, keyboard: true, controller: false }],
+      pairing: { device: "Sam’s MacBook Air M4", code: "482913" },
+      viewers: [{ id: 1, name: "Sam’s MacBook Air", mouse: true, keyboard: true, controller: false }],
     };
-    s.stream = { label: "Siphesihle’s MacBook Air", status: "Connected · 60 fps · 7 ms", connected: true };
+    s.stream = { label: "Sam’s MacBook Air", status: "Connected · 60 fps · 7 ms", connected: true };
   }
   // ?demo=empty / many / failed / elsewhere: no other computers, a lot of them, sharing that didn't start,
   // connected to a computer that isn't in the list.
@@ -45,7 +45,7 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
   if (demo === "many") s.computers = [...s.computers, ...["Studio", "Living room TV", "Lee’s Gaming PC", "Old ThinkPad"].map((name, i) => ({ name, address: name, online: i < 3, quiet: i !== 1, latencyMs: 12 + i }))];
   if (demo === "failed") s.sharing = { state: "failed", error: "The desktop said no to sharing the screen.", viewers: [] };
   if (demo === "elsewhere") s.stream = { label: "100.80.1.2", status: "Connected · 60 fps · 7 ms", connected: true };
-  if (demo === "watching") s.sharing = { state: "on", viewers: [{ id: 1, name: "Siphesihle’s MacBook Air", mouse: true, keyboard: true, controller: false }] };
+  if (demo === "watching") s.sharing = { state: "on", viewers: [{ id: 1, name: "Sam’s MacBook Air", mouse: true, keyboard: true, controller: false }] };
   // ?demo=files / drop / sendto: transfers in every state; files dragged over the window; asking who to send to.
   if (demo === "files") {
     const transfers: Transfer[] = [
@@ -61,9 +61,9 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
   const platform = new URLSearchParams(location.search).get("platform");
   if (platform === "windows" || platform === "mac") {
     s.platform = platform;
-    s.me = platform === "mac" ? "Siphesihle’s MacBook Air M4" : "PC";
+    s.me = platform === "mac" ? "Sam’s MacBook Air M4" : "PC";
     s.computers = s.computers.map((c, i) => ({ ...c, canForget: c.quiet, canUpdate: i === 0, canRename: platform === "mac", ...(platform === "mac" && c.online ? { routes: ["home", "tailscale"] as const, route: "tailscale" as const } : {}) }));
-    s.update = { kind: "offer", label: "Install Update", also: ["Siphesihle’s MacBook Air"] };
+    s.update = { kind: "offer", label: "Install Update", also: ["Sam’s MacBook Air"] };
     s.updateStatus = { text: "v0.0.2 is ready", canCheck: false };
     s.pairedCount = 2;
     s.mutedApps = [
@@ -80,7 +80,7 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
     }
   }
   // ?demo=looking / found / lost: the connecting screen, stopped at that point.
-  const label = "Siphesihle’s MacBook Air M4";
+  const label = "Sam’s MacBook Air M4";
   if (demo === "looking" || demo === "found" || demo === "lost") s.stream = { label, status: `Connecting to ${label}…`, connected: false };
   if (demo === "found") setTimeout(() => update((s) => ({ ...s, stream: { label, status: "Connected", connected: true } })), 1500);
   if (demo === "lost") setTimeout(() => update((s) => ({ ...s, stream: null, lastEnded: "Couldn't sign in: it doesn't remember this computer." })), 300);
@@ -88,7 +88,7 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
   if (new URLSearchParams(location.search).get("frame")) {
     s.frame = platform === "mac" ? { left: 66, middle: 26 } : { buttons: ["minimize", "maximize", "close"], edges: ["top"] };
   }
-  if (demo === "code") s.stream = { label: "Siphesihle’s MacBook Air M4", status: "Waiting for the code", connected: false, askingCode: "Siphesihle’s MacBook Air M4" };
+  if (demo === "code") s.stream = { label: "Sam’s MacBook Air M4", status: "Waiting for the code", connected: false, askingCode: "Sam’s MacBook Air M4" };
   const update = (f: (s: State) => State) => {
     s = f(s);
     push(s);
@@ -120,12 +120,12 @@ export function startMock(push: (s: State) => void): (c: Command) => void {
         update((s) => ({ ...s, settings: { ...s.settings, sharing: c.on }, sharing: { state: c.on ? "starting" : "off", viewers: [] } }));
         if (c.on) {
           setTimeout(() => update((s) => ({ ...s, sharing: { state: "on", viewers: [] } })), 1200);
-          setTimeout(() => update((s) => ({ ...s, sharing: { ...s.sharing, pairing: { device: "Siphesihle’s MacBook Air M4", code: "482 913" } } })), 3000);
+          setTimeout(() => update((s) => ({ ...s, sharing: { ...s.sharing, pairing: { device: "Sam’s MacBook Air M4", code: "482 913" } } })), 3000);
           setTimeout(
             () =>
               update((s) =>
                 s.sharing.state === "on"
-                  ? { ...s, sharing: { state: "on", viewers: [{ id: 1, name: "Siphesihle’s MacBook Air M4", mouse: true, keyboard: true, controller: false }] } }
+                  ? { ...s, sharing: { state: "on", viewers: [{ id: 1, name: "Sam’s MacBook Air M4", mouse: true, keyboard: true, controller: false }] } }
                   : s,
               ),
             6000,

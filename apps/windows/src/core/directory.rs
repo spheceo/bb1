@@ -34,7 +34,7 @@ const SLOW_PREVIEW: Duration = Duration::from_millis(2500);
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub name: String,
-    /// Where to connect ("100.80.66.124", "192.168.3.10:47800").
+    /// Where to connect ("100.101.102.103", "192.168.3.10:47800").
     pub address: Option<String>,
     pub online: bool,
     /// Paired, or on this Tailscale account: connects without a code.
@@ -338,7 +338,7 @@ impl Directory {
         {
             let mut s = self.state.lock().unwrap();
             // One row per Mac. A paired Mac is recognised on every network by its pairing, so its
-            // Tailscale name ("kenobi") and Bonjour name ("Siphesihle's MacBook Air") meet in one row.
+            // Tailscale name ("kenobi") and Bonjour name ("Sam's MacBook Air") meet in one row.
             struct Row {
                 name: String,
                 lan: Option<String>,

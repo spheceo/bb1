@@ -557,7 +557,7 @@ function AddByAddress({ onClose }: { onClose: () => void }) {
   return (
     <Dialog
       title="Connect by address"
-      detail="A Tailscale IP or name (100.80.66.124, my-mac), or a home-network address (192.168.1.20, my-mac.local)."
+      detail="A Tailscale IP or name (100.101.102.103, my-mac), or a home-network address (192.168.1.20, my-mac.local)."
       ok="Connect"
       disabled={!address.trim()}
       onCancel={onClose}

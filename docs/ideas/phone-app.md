@@ -11,7 +11,7 @@ Glance at a Mac from your phone, and step in when it needs you. The main case: a
 - **See the screen:** the iPhone version of the bb1 client, using the same protocol, sign-in and encryption.
 - **Touch as a trackpad:** drag to move the cursor, tap to click, two fingers to scroll, pinch to zoom in on part of the screen.
 - **A keyboard:** the iPhone keyboard sends text to the Mac. There are no Cmd shortcuts, so the app needs a small row of extra keys (Return, Esc, Tab, arrows, Cmd).
-- **"You're needed" alerts:** the host notices when a text field or **password field** gets focus and sends a notification, e.g. "Password needed on Siphesihle's MacBook Air". Tapping it opens the app straight into a text box. You type, press Enter, and the text goes to that field.
+- **"You're needed" alerts:** the host notices when a text field or **password field** gets focus and sends a notification, e.g. "Password needed on Sam's MacBook Air". Tapping it opens the app straight into a text box. You type, press Enter, and the text goes to that field.
 
 ## How "you're needed" works
 
